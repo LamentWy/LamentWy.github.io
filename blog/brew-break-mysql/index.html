@@ -1,0 +1,79 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Homebrew: brew upgrade broke mysql · 鲸鱼气球</title><meta name="description" content="Homebrew 升级弄坏 MySQL 之后，如何装回旧版本并找回数据。"><link rel="canonical" href="https://blog.lament-z.com/blog/brew-break-mysql/"><link rel="icon" href="/favicon.ico" sizes="any"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="sitemap" href="/sitemap-index.xml"><meta name="theme-color" content="#f4f6f6" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0a141a" media="(prefers-color-scheme: dark)"><meta property="og:site_name" content="鲸鱼气球"><meta property="og:type" content="article"><meta property="og:title" content="Homebrew: brew upgrade broke mysql · 鲸鱼气球"><meta property="og:description" content="Homebrew 升级弄坏 MySQL 之后，如何装回旧版本并找回数据。"><meta property="og:url" content="https://blog.lament-z.com/blog/brew-break-mysql/"><meta property="og:image" content="https://blog.lament-z.com/whale-balloon.jpg"><meta name="twitter:card" content="summary_large_image"><script>
+      (() => {
+        try {
+          const saved = localStorage.getItem("theme");
+          const preferred = window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light";
+          document.documentElement.dataset.theme = saved || preferred;
+        } catch {
+          document.documentElement.dataset.theme = "light";
+        }
+      })();
+    </script><script async src="https://www.googletagmanager.com/gtag/js?id=G-B47LPLXBQP"></script><script>(function(){const id = "G-B47LPLXBQP";
+
+            window.dataLayer = window.dataLayer || [];
+            function gtag() {
+              window.dataLayer.push(arguments);
+            }
+            gtag("js", new Date());
+            gtag("config", id);
+          })();</script><link rel="stylesheet" href="/_astro/Base.F3P7aTkZ.css"></head><body><a class="skip-link" href="#main">跳到正文</a><header class="site-header"><div class="frame site-header__inner"><a class="brand" href="/" aria-label="鲸鱼气球 首页"><span class="brand__mark">鲸鱼气球</span><span class="brand__latin">Whale Balloon</span></a><nav class="site-nav" aria-label="主导航"><a href="/blog/" aria-current="true">Blog</a><a href="/docs/">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="切换深色模式"><svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"></path></svg><svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg></button></nav></div></header><main id="main" class="main"><div class="frame"><div class="article-shell"><article class="article-main"><header class="article-head"><nav class="breadcrumb" aria-label="面包屑"><a href="/">首页</a><span aria-hidden="true">/</span><a href="/blog/">Blog</a><span aria-hidden="true">/</span><span aria-current="page">Homebrew: brew upgrade broke mysql</span></nav><h1>Homebrew: brew upgrade broke mysql</h1><p class="article-meta"><span>随笔</span><span class="dot">lament-z</span><span class="dot">8 分钟</span></p></header><div class="article-body prose"><h2 id="how-to-fix-it">how to fix it</h2>
+<ul>
+<li>if your old mysql-version is 8.0  or 8.4</li>
+</ul>
+<p>just uninstall new version ,and reinstall the old one.</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="bash"><code><span class="line"><span style="color:#B392F0">brew</span><span style="color:#9ECBFF"> uninstall</span><span style="color:#9ECBFF"> mysql</span></span>
+<span class="line"><span style="color:#6A737D"># when uninstall is done, then</span></span>
+<span class="line"><span style="color:#B392F0">brew</span><span style="color:#9ECBFF"> install</span><span style="color:#9ECBFF"> mysql@8.0</span></span></code></pre>
+<ul>
+<li>
+<p>if old version is 8.3 (or any version between 8.0 ~ 8.4)</p>
+<p>well, this will be a little tricky.</p>
+<p><strong>Step1</strong>: brew uninstall MySQL</p>
+<p><strong>Step2</strong>: find the raw <code>mysql.rb</code> of your old version MySQL in <a href="https://github.com/Homebrew/homebrew-core">homebrew-github</a> histroy</p>
+<p>something like this:<br>
+<code>https://raw.githubusercontent.com/Homebrew/homebrew-core/7ad73d43746c58a74ad73fc33718e2a153af5963/Formula/m/mysql.rb</code></p>
+<p>then download this file(wget or curl or whatever you like), then :</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="bash"><code><span class="line"><span style="color:#B392F0">brew</span><span style="color:#9ECBFF"> install</span><span style="color:#9ECBFF"> ./the-file-you-just-download</span></span></code></pre>
+<p>Don’t just run <code>brew install {url}</code>， brew don’t allow that anymore.</p>
+<p><strong>Step3</strong>: if mysql still not working, check log</p>
+<p>log file usually is <code>/usr/local/var/mysql/localhost.err</code>, read it and try to find <code>.../lib/libicuuc.73.dylib' (no such file)</code> something like this.</p>
+<p>It means <code>brew upgrade</code> also break MySQL’s Depend on, this will be awful.</p>
+<p>For Example, <code>.../lib/libicuuc.73.dylib' (no such file)</code> means icu4c dependency is also broke. MySQL 8.3 need <code>icu4c@73</code>, but brew will auto install the latest version which is <code>icu4c@76</code>. so U need install <code>icu4c@73</code> or upgrade your MySQL to a new version which depend on <code>icu4c@76</code>.</p>
+<p>well, the <code>upgrade</code> way obvious will not work, that’s why we are here.</p>
+<p>So, install <code>icu4c@73</code>, you need search <code>https://github.com/Homebrew/homebrew-core/tree/master/Formula/i</code> histroy to find <code>icuc@73</code> ‘s raw file.</p>
+<p>Once U find it, download it, uninstall icu4c@76 and install icu4c@73 by this file.</p>
+<p>If there is anther dependency problem, U can fix it just like this: check the log, find what’s broken, reinstall it.</p>
+</li>
+<li>
+<p>if your old version is below 8.4, but you want upgrade to 9.0(latest version)</p>
+<p>first, your need install mysql@8.4,and at least run it once. so MySQL can update your date to 8.4.</p>
+<p>Once the MySQL@8.4 is working, stop it and <code>brew upgrade mysql</code>。</p>
+</li>
+<li>
+<p>other ways may work</p>
+<p>delete mysql completely, include your data(back up first),then reinstall it.</p>
+<p>this will skip “mysql update data into new verion” part, and some plugin missing issue. so your new mysql will work.</p>
+</li>
+<li>
+<p>MacOS old version</p>
+<p>If u can’t install MySQl@8.4 (even 9.0), because cmake progress get errors.</p>
+<p>Use Docker.</p>
+</li>
+</ul>
+<h2 id="中文">中文</h2>
+<p>建议最近不要通过 <code>brew upgrade</code> 升级 MySQL，会因为各种原因导致 MySQL 无法启动。</p>
+<p>造成这个影响的原因简单的说就是： brew 的默认行为 + MySQL 近期的迷之版本迭代导致的。</p>
+<p>brew 默认拉最新版本，然后 MySQL 最近 8.0 不兼容高版本，9.0 安装前必须至少运行过一次 8.4 版本。
+一但你手欠运行了一次 <code>brew upgrade</code> 并且本地版本处于一个尴尬的位置，比如8.3，那就很麻烦了，你会发现 MySQL 无法运行… 如果再叠加老 mac 的 macOS 版本太低（&#x3C; macOS 14）且无法更新，那新版本你很可能还装不了，会遇到各种编译错误。</p>
+<p>个人建议解决办法，退回到自己的老版本，pin 住先用着，适用于老系统安装 <code>MySQL@8.4</code>时直接编译错误无法安装的情况。</p>
+<p>以 8.3 版本为例，先 <code>brew uninstall mysql</code>，然后去 brew 的 github 仓库(链接上面有)找 mysql.rb 的历史版本，然后下载该 raw 文件，然后 <code>brew install 你下载的文件</code>。</p>
+<p>老版本安装后依然无法运行，那大概率是依赖也坏了，检查 mysql 的日志 <code>/usr/local/var/mysql/localhost.err</code>，看看启动失败的原因是什么，有可能是什么 version 无法降级/升级，那就是我前面说的 MySQL 自动升级/降级数据时遇到错误了，说明你安装的版本跟你原来的不兼容。如果是类似 <code>.../lib/libicuuc.73.dylib' (no such file)</code> 这种，说明依赖版本有问题，比如这个就是 MySQL 8.3 需要 <code>icu4c@73</code>，但 brew 在安装 <code>icu4c</code> 依赖时默认安装了最新的 <code>icu4c@76</code>，那必然找不到文件，还是去翻仓库的历史纪录，找到 <code>icu4c@73</code> 对应的 raw 文件，下载并安装。</p>
+<p>注意： 必须先把 raw 文件下载到本地再安装，因为 brew 出于安全原因已经不允许 <code>brew install {url}</code> 这种方式了。</p>
+<p>如果老 mac 还想用 MySQL 8.4 以上版本咋办？ 在 Docker 里装然后把数据导过去。</p>
+<p>另外一种情况，你可以安装新版本，只是无法完成数据自动升级的环节。那么你只要在老版本把数据导出，将旧的 MySQL 以及数据完全删除，重新装新版本，重新设置并导入数据即可。</p>
+<h2 id="补充">补充</h2>
+<p>通过 <code>brew install</code> 安装 MySQL 时，它的数据和程序是分离的，也就是说你通过 <code>brew uninstall mysql</code> 并不会删除你数据库的内容，包括账号密码这些。</p>
+<p>当你通过 brew 更新 MySQL 时，尤其是跨版本更新时，新的 MySQL 首次运行时会自动加载原有数据，如果发现版本不对就会自动把数据转换为当前版本格式，有时是升级有时是降级，但这个过程并不是所有情况都能正确转换，就比如 8.0 ~ 8.4 ~ 9.0 就会遇到各种问题，然后它转换不了就打个日志退出了，看起来就是无法启动。</p>
+<p>除此之外还涉及的到一些插件的缺失也会导致无法启动 or 无法链接数据库的情况，这是因为不同版本登录方式不同，你升级前还是旧的登录方式，升级后 MySQL 压根不支持这种方式登录了，自然也会失败。</p></div><footer class="article-foot"><nav class="pager" aria-label="上一篇 / 下一篇"><a href="/blog/1brc-simd-vector-api/"><span class="pager__label">上一篇</span><span class="pager__title">1BRC 挑战 - SIMD &amp; Vector API</span></a><a href="/blog/book-pedigree/"><span class="pager__label">下一篇</span><span class="pager__title">读书笔记-《出身：不平等的选拔与精英的自我复制》</span></a></nav><p class="copyright">本文版权归 lament-z 所有，转载请注明出处。 · https://blog.lament-z.com</p></footer></article><nav class="toc" data-toc aria-label="文章目录"><p class="toc__label">目录</p><ol><li class="depth-2"><a href="#how-to-fix-it" data-toc-link="how-to-fix-it">how to fix it</a></li><li class="depth-2"><a href="#中文" data-toc-link="中文">中文</a></li><li class="depth-2"><a href="#补充" data-toc-link="补充">补充</a></li></ol></nav><script type="module">var e=document.querySelector(`[data-toc]`),t=Array.from(document.querySelectorAll(`[data-toc-link]`));if(e&&t.length>0){let e=t.map(e=>document.getElementById(e.dataset.tocLink??``)).filter(e=>!!e),n=e=>{for(let n of t)n.classList.toggle(`is-active`,n.dataset.tocLink===e)},r=0,i=()=>{r=0;let t=e[0]?.id??``;for(let n of e)n.getBoundingClientRect().top<=200&&(t=n.id);n(t)},a=()=>{r||=window.requestAnimationFrame(i)};window.addEventListener(`scroll`,a,{passive:!0}),window.addEventListener(`resize`,a),i()}</script></div></div></main><footer class="site-footer"><div class="frame site-footer__inner"><div><p class="site-footer__mark">鲸鱼气球 · Whale Balloon</p><p class="site-footer__tagline">Cast a cold eye, on life, on death. Horseman, pass by.</p></div><nav class="site-footer__links" aria-label="页脚导航"><a href="/blog/">Blog</a><a href="/docs/">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><a href="https://lament-z.com" rel="me">Studio</a><a href="mailto:lament.wy@gmail.com">Email</a></nav><p class="site-footer__legal">© 2023–2026 lament<br>MIT · Built with Astro</p></div></footer><script type="module">var e=document.documentElement,t=document.querySelector(`[data-theme-toggle]`),n=()=>{if(!t)return;let n=e.dataset.theme===`dark`;t.setAttribute(`aria-pressed`,String(n)),t.setAttribute(`aria-label`,n?`切换到浅色模式`:`切换到深色模式`)};t?.addEventListener(`click`,()=>{let t=e.dataset.theme===`dark`?`light`:`dark`;e.dataset.theme=t;try{localStorage.setItem(`theme`,t)}catch{}n()}),n(),document.querySelectorAll(`.prose pre`).forEach(e=>{let t=document.createElement(`button`);t.type=`button`,t.className=`copy-code`,t.textContent=`copy`,t.addEventListener(`click`,async()=>{let n=e.querySelector(`code`)?.innerText??``;try{await navigator.clipboard.writeText(n),t.textContent=`copied`,window.setTimeout(()=>{t.textContent=`copy`},1600)}catch{t.textContent=`failed`}}),e.appendChild(t)});</script></body></html>

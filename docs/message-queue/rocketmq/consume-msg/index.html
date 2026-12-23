@@ -1,0 +1,841 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>RocketMQ 源码分析-消费消息 · 鲸鱼气球</title><meta name="description" content="Cast a cold eye, on life, on death. Horseman, pass by. —— 鲸鱼气球的随笔与技术归档。"><link rel="canonical" href="https://blog.lament-z.com/docs/message-queue/rocketmq/consume-msg/"><link rel="icon" href="/favicon.ico" sizes="any"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="sitemap" href="/sitemap-index.xml"><meta name="theme-color" content="#f4f6f6" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0a141a" media="(prefers-color-scheme: dark)"><meta property="og:site_name" content="鲸鱼气球"><meta property="og:type" content="article"><meta property="og:title" content="RocketMQ 源码分析-消费消息 · 鲸鱼气球"><meta property="og:description" content="Cast a cold eye, on life, on death. Horseman, pass by. —— 鲸鱼气球的随笔与技术归档。"><meta property="og:url" content="https://blog.lament-z.com/docs/message-queue/rocketmq/consume-msg/"><meta property="og:image" content="https://blog.lament-z.com/whale-balloon.jpg"><meta name="twitter:card" content="summary_large_image"><script>
+      (() => {
+        try {
+          const saved = localStorage.getItem("theme");
+          const preferred = window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light";
+          document.documentElement.dataset.theme = saved || preferred;
+        } catch {
+          document.documentElement.dataset.theme = "light";
+        }
+      })();
+    </script><script async src="https://www.googletagmanager.com/gtag/js?id=G-B47LPLXBQP"></script><script>(function(){const id = "G-B47LPLXBQP";
+
+            window.dataLayer = window.dataLayer || [];
+            function gtag() {
+              window.dataLayer.push(arguments);
+            }
+            gtag("js", new Date());
+            gtag("config", id);
+          })();</script><link rel="stylesheet" href="/_astro/Base.F3P7aTkZ.css"></head><body><a class="skip-link" href="#main">跳到正文</a><header class="site-header"><div class="frame site-header__inner"><a class="brand" href="/" aria-label="鲸鱼气球 首页"><span class="brand__mark">鲸鱼气球</span><span class="brand__latin">Whale Balloon</span></a><nav class="site-nav" aria-label="主导航"><a href="/blog/">Blog</a><a href="/docs/" aria-current="true">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="切换深色模式"><svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"></path></svg><svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg></button></nav></div></header><main id="main" class="main"><div class="frame"><div class="article-shell article-shell--with-nav"><nav class="article-nav" aria-label="本节目录"><p class="article-nav__label">本节目录</p><ul><li><a href="/docs/message-queue/rocketmq/intro/">RocketMQ 源码分析-概述</a></li><li><a href="/docs/message-queue/rocketmq/send-msg/">RocketMQ 源码分析-发送消息</a></li><li><a href="/docs/message-queue/rocketmq/namesrv/">RocketMQ 源码分析-NameSrv</a></li><li><a href="/docs/message-queue/rocketmq/broker/">RocketMQ 源码分析-Broker</a></li><li><a href="/docs/message-queue/rocketmq/store/">RocketMQ 源码分析-消息存储和持久化</a></li><li><a href="/docs/message-queue/rocketmq/consume-msg/" aria-current="page">RocketMQ 源码分析-消费消息</a></li><li><a href="/docs/message-queue/rocketmq/ha/">RocketMQ 源码分析-高可用 HA</a></li></ul></nav><article class="article-main"><header class="article-head"><nav class="breadcrumb" aria-label="面包屑"><a href="/">首页</a><span aria-hidden="true">/</span><a href="/docs/">归档</a><span aria-hidden="true">/</span><a href="/docs/message-queue/">消息队列</a><span aria-hidden="true">/</span><a href="/docs/message-queue/rocketmq/">RocketMQ</a><span aria-hidden="true">/</span><span aria-current="page">RocketMQ 源码分析-消费消息</span></nav><h1>RocketMQ 源码分析-消费消息</h1><p class="article-meta"><span>归档 · RocketMQ</span><span class="dot">lament-z</span><span class="dot">18 分钟</span></p></header><div class="article-body prose"><p>RocketMQ 面向的场景很多，不同场景对消息队列的要求是不一样的，尤其是在消费环节。</p>
+<p>还是老样子，先介绍一些它的名词/基础概念，然后介绍消费相关的分类，最后跟着源码去看。</p>
+<h2 id="基础概念">基础概念</h2>
+<p>这部分可以直接看官方文档，有图，<a href="https://rocketmq.apache.org/zh/docs/4.x/consumer/01concept2">官方 4.x</a>。</p>
+<h3 id="消费模式">消费模式</h3>
+<aside class="admonition admonition-note">
+<p class="admonition-title">笔记</p>
+<p>注意跟后面的 消息模式 MessageModel 进行区分。</p>
+</aside>
+<p>推/拉两种模式都支持，本质上差别不大，你把 push 看成自动 pull 即可。</p>
+<ul>
+<li>
+<p>push<br>
+在消息队列语境下，push 应该是服务端自动向 Consumer 推送消息。在 RocketMQ 语境下其实就是周期性的自动从 broker 拉取消息并存入 Consumer 本地队列，与此同时 Consumer 不断的从本地队列里取出消息进行处理。</p>
+</li>
+<li>
+<p>pull<br>
+Consumer 主动从服务端的消息队列中拉取消息。</p>
+</li>
+</ul>
+<p>无论哪种模式都要注意，既要避免消息在本地堆积，同时要注意消费间隔不能太长。</p>
+<p>除了推拉之外，在 Consumer 消费消息这个行为这一层，还支持顺序消费和并发消费。</p>
+<ul>
+<li>
+<p>顺序消费 ConsumeMessageOrderly<br>
+顺序消费是在同一个队列上有序，并不是在 Topic 下全局有序，因为 Topic 通常都会有好几个队列。</p>
+<p>你可以通过设置 Topic 下只有一个队列来达成全局有序，牺牲队列本身的高可用，优势是不需要做额外的工作；也可以直接给消息加上全局自增的唯一ID的方式自行实现全局有序，就是实现方案比较麻烦，不过在分布式系统里你总能找到很多现成的功能拿来复用。</p>
+<p>顺序消费仅适用于集群模式。</p>
+</li>
+<li>
+<p>并发消费<br>
+就是以并发的方式消费消息。</p>
+</li>
+</ul>
+<h3 id="消费者-consumer">消费者 Consumer</h3>
+<p>可以从消息队列中消费消息的，都统一看作是消费者。 对于 Java 语境，RocketMQ 提供了 <code>MQPushConsumer</code> 和 <code>MQPullConsumer</code> 两个接口以及对应的实现类，以便用户可以快速创建 Consumer，亦或者是自行实现消费客户端。</p>
+<p>PUSH 模式的默认实现类：<code>DefaultMQPushConsumer</code>。</p>
+<p>PULL 模式的默认实现类：<code>DefaultLitePullConsumer</code>，另一个已弃用。</p>
+<h3 id="消费组-consumergroup">消费组 ConsumerGroup</h3>
+<p>消费组由订阅相同 Topic 的消费者组成。也就是说 ConsumerGroup 和 Topic 一样必须唯一，而且要和 Topic 一一对应，参考订阅关系。</p>
+<h3 id="messagemode-消息模式">MessageMode 消息模式</h3>
+<aside class="admonition admonition-tip">
+<p class="admonition-title">提示</p>
+<p>消息模式为非官方译名</p>
+</aside>
+<p>RocketMQ 提供了两种 MessageMode，集群模式和广播模式。</p>
+<ul>
+<li>
+<p>集群模式 <code>MessageModel.CLUSTERING</code> ：<br>
+集群模式下，对 RocketMQ 而言，任意一条消息，只要被消费组内任意 Consumer 消费成功，该消息就被视为已消费。</p>
+</li>
+<li>
+<p>广播模式 <code>MessageModel.BROADCASTING</code>：<br>
+广播模式下，对 RocketMQ 而言，任意一条消息，需要被消费组内所有 Consumer 至少消费成功 1 次，该消息才被视为已消费。</p>
+</li>
+</ul>
+<h3 id="集群模式-负载均衡">集群模式-负载均衡</h3>
+<p>集群模式下，消息消费的方式类似于“请求->网关->服务”的方式，所以在消息被消费之前可以加一层负载均衡来分配消息。</p>
+<p>目前 RocketMQ 提供了六种分配策略，默认为：AllocateMessageQueueAveragely。</p>
+<h3 id="消费位点-consuming-point">消费位点 (consuming point)</h3>
+<aside class="admonition admonition-tip">
+<p class="admonition-title">提示</p>
+<p>中英都是官方名称</p>
+</aside>
+<p>类似前几篇里我写的消费进度的概念，它代表客户端目前消费到队列中哪个位置。集群模式下 Consumer 会把消费位点提交给 Broker；广播模式下则由 Consumer 自行保存。</p>
+<p>Consumer 启动时有三种初始消费位点的选择：<code>CONSUME_FROM_LAST_OFFSET</code>、<code>CONSUME_FROM_FIRST_OFFSET</code>、<code>CONSUME_FROM_TIMESTAMP</code>。</p>
+<p>初始消费位点的值存储于:<code>DefaultMQPushConsumer.consumeFromWhere</code>。</p>
+<h3 id="订阅关系--订阅关系一致">订阅关系 &#x26;&#x26; 订阅关系一致</h3>
+<p>消费者组订阅 Topic+Tag，叫订阅关系。</p>
+<p>订阅关系一致：同一个消费者组下所有 Consumer 订阅的 Topic+Tag 必须完全一致。</p>
+<p>如果订阅关系不一致，会导致消费错乱和消息丢失。</p>
+<p>Consumer —n:1— ConsumerGroup —1:1—> Topic + Tag。</p>
+<p>不想画图，详见<a href="https://rocketmq.apache.org/zh/docs/4.x/bestPractice/07subscribe">官方文档-4.x-订阅关系一致</a>。</p>
+<h2 id="源码分析">源码分析</h2>
+<p>主线逻辑是从 <code>DefaultMQPushConsumer</code> 入手，介绍 push/pull 的实现，集群和广播模式下的具体细节等。</p>
+<h3 id="消费端的实现类">消费端的实现类</h3>
+<p>Consumer 跟 Producer 一样也是 Netty 客户端，相似逻辑不再解释。</p>
+<p>从源码可以看到，<code>DefaultMQPullConsumer</code> 和其内部实现类 <code>DefaultMQPullConsumerImpl</code> 已经被标注 Deprecated，PULL 模式目前默认为 <code>DefaultLitePullConsumer</code>。</p>
+<p>我们从 <code>DefaultMQPushConsumer</code> 开始。</p>
+<h3 id="consumer-启动流程">Consumer 启动流程</h3>
+<p><code>DefaultMQPushConsumer::start</code>，这里面有一步设置消费组，重试组和 DLQ 命名空间的包装也会在这里进行，之后就是 <code>defaultMQPushConsumerImpl.start();</code>，如果开启消息追踪，那么还会启动 <code>traceDispatcher.start();</code>。</p>
+<p>然后来看 <code>defaultMQPushConsumerImpl.start();</code>：</p>
+<ul>
+<li>defaultMQPushConsumerImpl.start</li>
+</ul>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> synchronized</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> start</span><span style="color:#E1E4E8">() throws MQClientException {</span></span>
+<span class="line"><span style="color:#F97583">switch</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.serviceState) {</span></span>
+<span class="line"><span style="color:#F97583">    case</span><span style="color:#E1E4E8"> CREATE_JUST</span><span style="color:#F97583">:</span></span>
+<span class="line"><span style="color:#6A737D">        // ... 省略日志</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.serviceState </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> ServiceState.START_FAILED;</span></span>
+<span class="line"><span style="color:#6A737D">        // 校验 Consumer 客户端配置，不清楚客户端配置的可以去看一眼</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">checkConfig</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // 这里做两件事</span></span>
+<span class="line"><span style="color:#6A737D">        // 1. 把 defaultMQPushConsumer 中的订阅复制一份给 rebalanceImpl</span></span>
+<span class="line"><span style="color:#6A737D">        // 2. 如果是 MessageModel 是集群模式，那么创建 retryTopic，并再一复制订阅关系，一起添加到 rebalanceImpl</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">copySubscription</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // InstanceName 校验，其实这一步可以放进 checkConfig()方法里</span></span>
+<span class="line"><span style="color:#6A737D">        // 如果你的 InatanceName 是默认值，将修改为 PID+纳秒级时间戳</span></span>
+<span class="line"><span style="color:#F97583">        if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getMessageModel</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">==</span><span style="color:#E1E4E8"> MessageModel.CLUSTERING) {</span></span>
+<span class="line"><span style="color:#79B8FF">            this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">changeInstanceNameToPID</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">        }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // 跟 Producer 一样，创建 netty 客户端</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.mQClientFactory </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> MQClientManager.</span><span style="color:#B392F0">getInstance</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">getOrCreateMQClientInstance</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQPushConsumer, </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.rpcHook);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // 装配 rebalanceImpl ，关于 RebalanceImpl 后面再说，你知道他是个消费行为之前的负载均衡器即可</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.rebalanceImpl.</span><span style="color:#B392F0">setConsumerGroup</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getConsumerGroup</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.rebalanceImpl.</span><span style="color:#B392F0">setMessageModel</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getMessageModel</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.rebalanceImpl.</span><span style="color:#B392F0">setAllocateMessageQueueStrategy</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getAllocateMessageQueueStrategy</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.rebalanceImpl.</span><span style="color:#B392F0">setmQClientFactory</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.mQClientFactory);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // 拉取消息 API 的包装器</span></span>
+<span class="line"><span style="color:#6A737D">        // 无论pull or push 模式，都是 consumer 从 broker 上把消息拉回本地再进行处理</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.pullAPIWrapper </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> PullAPIWrapper</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#E1E4E8">            mQClientFactory,</span></span>
+<span class="line"><span style="color:#79B8FF">            this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getConsumerGroup</span><span style="color:#E1E4E8">(), </span><span style="color:#B392F0">isUnitMode</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.pullAPIWrapper.</span><span style="color:#B392F0">registerFilterMessageHook</span><span style="color:#E1E4E8">(filterMessageHookList);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // 这里又来到一个 Deprecated 方法</span></span>
+<span class="line"><span style="color:#6A737D">        // 这部分就是前文提到的消费位点的存储</span></span>
+<span class="line"><span style="color:#F97583">        if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getOffsetStore</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#79B8FF">            this</span><span style="color:#E1E4E8">.offsetStore </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getOffsetStore</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">        } </span><span style="color:#F97583">else</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">            // 根据消费模式判定</span></span>
+<span class="line"><span style="color:#F97583">            switch</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getMessageModel</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#F97583">                case</span><span style="color:#E1E4E8"> BROADCASTING</span><span style="color:#F97583">:</span><span style="color:#6A737D"> // 广播模式本地存取，这里只初始化 offsetStore</span></span>
+<span class="line"><span style="color:#79B8FF">                    this</span><span style="color:#E1E4E8">.offsetStore </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> LocalFileOffsetStore</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.mQClientFactory, </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getConsumerGroup</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#F97583">                    break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">                case</span><span style="color:#E1E4E8"> CLUSTERING</span><span style="color:#F97583">:</span><span style="color:#6A737D"> // 集群模式，消费位点要上传 broker，所以这里要从 broker 上拉</span></span>
+<span class="line"><span style="color:#6A737D">                    // 这里初始化 offsetStore</span></span>
+<span class="line"><span style="color:#79B8FF">                    this</span><span style="color:#E1E4E8">.offsetStore </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> RemoteBrokerOffsetStore</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.mQClientFactory, </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getConsumerGroup</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#F97583">                    break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">                default:</span></span>
+<span class="line"><span style="color:#F97583">                    break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">            }</span></span>
+<span class="line"><span style="color:#6A737D">            // 给外部包装类初始化 offsetStore</span></span>
+<span class="line"><span style="color:#79B8FF">            this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">setOffsetStore</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.offsetStore);</span></span>
+<span class="line"><span style="color:#E1E4E8">        }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // offsetStore 的具体类型取决于上面的代码， LocalFileOffsetStore or RemoteBrokerOffsetStore</span></span>
+<span class="line"><span style="color:#6A737D">        // LocalFileOffsetStore.load 就是从本地文件中取出消费位点</span></span>
+<span class="line"><span style="color:#6A737D">        // 路径是 user.home/.rocketmq_offsets/clientID/groupName/offsets.json</span></span>
+<span class="line"><span style="color:#6A737D">        // 流程就是 读文件，然后 json 序列化为 wrapper 对象，然后把对象的值传给 offsetTable，顺带打印 load 日志</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // 集群模式从 Broker 远程拉取，所以 RemoteBrokerOffsetStore::load 啥也不干。</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.offsetStore.</span><span style="color:#B392F0">load</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">        if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">getMessageListenerInner</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">instanceof</span><span style="color:#E1E4E8"> MessageListenerOrderly) {</span></span>
+<span class="line"><span style="color:#6A737D">          // 顺序消费 -> ConsumeMessageOrderlyService</span></span>
+<span class="line"><span style="color:#79B8FF">            this</span><span style="color:#E1E4E8">.consumeOrderly </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> true</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#79B8FF">            this</span><span style="color:#E1E4E8">.consumeMessageService </span><span style="color:#F97583">=</span></span>
+<span class="line"><span style="color:#F97583">                new</span><span style="color:#B392F0"> ConsumeMessageOrderlyService</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">, (MessageListenerOrderly) </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">getMessageListenerInner</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">        } </span><span style="color:#F97583">else</span><span style="color:#F97583"> if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">getMessageListenerInner</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">instanceof</span><span style="color:#E1E4E8"> MessageListenerConcurrently) {</span></span>
+<span class="line"><span style="color:#6A737D">          // 并发消费 -> ConsumeMessageConcurrentlyService</span></span>
+<span class="line"><span style="color:#79B8FF">            this</span><span style="color:#E1E4E8">.consumeOrderly </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> false</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#79B8FF">            this</span><span style="color:#E1E4E8">.consumeMessageService </span><span style="color:#F97583">=</span></span>
+<span class="line"><span style="color:#F97583">                new</span><span style="color:#B392F0"> ConsumeMessageConcurrentlyService</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">, (MessageListenerConcurrently) </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">getMessageListenerInner</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">        }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // ConsumeMessageOrderlyService 仅适用于集群模式</span></span>
+<span class="line"><span style="color:#6A737D">        // 它会提交一个周期任务给 scheduledExecutorService（单线程），scheduledExecutorService 每 20 秒调用 rebalanceImpl().lockAll() 对远程队列上锁。</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // ConsumeMessageConcurrentlyService</span></span>
+<span class="line"><span style="color:#6A737D">        // 提交一个周期任务给 cleanExpireMsgExecutors（单线程），每 15 分钟清理一次过期消息，避免消费卡住。</span></span>
+<span class="line"><span style="color:#6A737D">        // 后面单独来看这俩 Service</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.consumeMessageService.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // 就是把消费组和对应的 Consumer 存入 consumerTable</span></span>
+<span class="line"><span style="color:#F97583">        boolean</span><span style="color:#E1E4E8"> registerOK </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> mQClientFactory.</span><span style="color:#B392F0">registerConsumer</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getConsumerGroup</span><span style="color:#E1E4E8">(), </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#F97583">        if</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#E1E4E8">registerOK) {</span></span>
+<span class="line"><span style="color:#6A737D">          // 注册失败直接关闭</span></span>
+<span class="line"><span style="color:#6A737D">          // ...</span></span>
+<span class="line"><span style="color:#E1E4E8">        }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // 主要看这个方法</span></span>
+<span class="line"><span style="color:#E1E4E8">        mQClientFactory.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">        log.</span><span style="color:#B392F0">info</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"the consumer [{}] start OK."</span><span style="color:#E1E4E8">, </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getConsumerGroup</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.serviceState </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> ServiceState.RUNNING;</span></span>
+<span class="line"><span style="color:#F97583">        break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">      case</span><span style="color:#E1E4E8"> RUNNING</span><span style="color:#F97583">:</span></span>
+<span class="line"><span style="color:#F97583">      case</span><span style="color:#E1E4E8"> START_FAILED</span><span style="color:#F97583">:</span></span>
+<span class="line"><span style="color:#F97583">      case</span><span style="color:#E1E4E8"> SHUTDOWN_ALREADY</span><span style="color:#F97583">:</span></span>
+<span class="line"><span style="color:#F97583">          throw</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> MQClientException</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"The PushConsumer service state not OK, maybe started once, "</span></span>
+<span class="line"><span style="color:#F97583">              +</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.serviceState</span></span>
+<span class="line"><span style="color:#F97583">              +</span><span style="color:#E1E4E8"> FAQUrl.</span><span style="color:#B392F0">suggestTodo</span><span style="color:#E1E4E8">(FAQUrl.CLIENT_SERVICE_NOT_OK),</span></span>
+<span class="line"><span style="color:#79B8FF">              null</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#F97583">      default:</span></span>
+<span class="line"><span style="color:#F97583">          break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span>
+<span class="line"><span style="color:#6A737D">  // 从 NameSrv 更新路由信息，并存入 topicRouteTable</span></span>
+<span class="line"><span style="color:#79B8FF">  this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">updateTopicSubscribeInfoWhenSubscriptionChanged</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#6A737D">  // 发送远程请求 RequestCode.CHECK_CLIENT_CONFIG</span></span>
+<span class="line"><span style="color:#79B8FF">  this</span><span style="color:#E1E4E8">.mQClientFactory.</span><span style="color:#B392F0">checkClientInBroker</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#79B8FF">  this</span><span style="color:#E1E4E8">.mQClientFactory.</span><span style="color:#B392F0">sendHeartbeatToAllBrokerWithLock</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#6A737D">  // 启动 rebalanceService</span></span>
+<span class="line"><span style="color:#79B8FF">  this</span><span style="color:#E1E4E8">.mQClientFactory.</span><span style="color:#B392F0">rebalanceImmediately</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<ul>
+<li>mQClientFactory.start();</li>
+</ul>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#79B8FF">      this</span><span style="color:#E1E4E8">.serviceState </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> ServiceState.START_FAILED;</span></span>
+<span class="line"><span style="color:#6A737D">      // If not specified,looking address from name server</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">null</span><span style="color:#F97583"> ==</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.clientConfig.</span><span style="color:#B392F0">getNamesrvAddr</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#79B8FF">          this</span><span style="color:#E1E4E8">.mQClientAPIImpl.</span><span style="color:#B392F0">fetchNameServerAddr</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"><span style="color:#6A737D">      // Start request-response channel</span></span>
+<span class="line"><span style="color:#6A737D">      // netty client</span></span>
+<span class="line"><span style="color:#79B8FF">      this</span><span style="color:#E1E4E8">.mQClientAPIImpl.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#6A737D">      // Start various schedule tasks</span></span>
+<span class="line"><span style="color:#79B8FF">      this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">startScheduledTask</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#6A737D">      // Start pull service</span></span>
+<span class="line"><span style="color:#6A737D">      // 重点看 pullMessageService</span></span>
+<span class="line"><span style="color:#79B8FF">      this</span><span style="color:#E1E4E8">.pullMessageService.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#6A737D">      // Start rebalance service</span></span>
+<span class="line"><span style="color:#6A737D">      // rebalanceService 主要是定期执行 doRebalance</span></span>
+<span class="line"><span style="color:#6A737D">      // doRebalance 有三种实现方法，对应不同 Consumer 实现类</span></span>
+<span class="line"><span style="color:#79B8FF">      this</span><span style="color:#E1E4E8">.rebalanceService.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#6A737D">      // Start push service</span></span>
+<span class="line"><span style="color:#79B8FF">      this</span><span style="color:#E1E4E8">.defaultMQProducer.</span><span style="color:#B392F0">getDefaultMQProducerImpl</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">false</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">      log.</span><span style="color:#B392F0">info</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"the client factory [{}] start OK"</span><span style="color:#E1E4E8">, </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.clientId);</span></span>
+<span class="line"><span style="color:#79B8FF">      this</span><span style="color:#E1E4E8">.serviceState </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> ServiceState.RUNNING;          </span></span></code></pre>
+<ul>
+<li>总结</li>
+</ul>
+<p>到这里启动就完成了，简单总结一下启动流程：<br>
+第一步，初始化和组装 <code>rebalanceImpl</code> 和 Consumer ；<br>
+第二步，载入消费位点，广播模式存在本地，集群模式存储在 broker；<br>
+第三步，初始化并启动 <code>consumeMessageService</code>，实现类有两个，顺序消费是 <code>ConsumeMessageOrderlyService</code>，并行消费是 <code>ConsumeMessageConcurrentlyService</code>；<br>
+第四步，把 Consumer 注册到 consumerTable；
+最后启动 Consumer 和各种 Services。</p>
+<p>然后我们来看“消费”。</p>
+<h3 id="consumemessageservice">ConsumeMessageService</h3>
+<p>消费这部分主要关注 <code>ConsumeMessageService</code> 和 <code>PullMessageService</code>这两块。</p>
+<p><code>ConsumeMessageService</code> 前面已经看到了，它有顺序消费和并发消费两个实现类，这个 Service 主要职责就是负责消费消息。</p>
+<ul>
+<li>
+<p>ConsumeMessageOrderlyService 顺序消费</p>
+<p>无论是哪个实现类，<code>ConsumeMessageService</code> 一定会有 <code>consumeExecutor</code> 属性，它是执行消费行为的线程/线程池，这里就统称执行器。<code>private final ThreadPoolExecutor consumeExecutor;</code>。</p>
+<p><code>ConsumeMessageOrderlyService</code> 的 <code>consumeExecutor</code> 是一个包含 20 个线程的线程池，并发版本的也一样。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.consumeExecutor </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> ThreadPoolExecutor</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getConsumeThreadMin</span><span style="color:#E1E4E8">(), </span><span style="color:#6A737D">// core 20</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getConsumeThreadMax</span><span style="color:#E1E4E8">(), </span><span style="color:#6A737D">// max 20</span></span>
+<span class="line"><span style="color:#79B8FF">        1000</span><span style="color:#F97583"> *</span><span style="color:#79B8FF"> 60</span><span style="color:#E1E4E8">,</span></span>
+<span class="line"><span style="color:#E1E4E8">        TimeUnit.MILLISECONDS,</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.consumeRequestQueue, </span><span style="color:#6A737D">// workQueue LinkedBlockingQueue</span></span>
+<span class="line"><span style="color:#F97583">        new</span><span style="color:#B392F0"> ThreadFactoryImpl</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"ConsumeMessageThread_"</span><span style="color:#E1E4E8">));</span></span></code></pre>
+<p>线程池有了，我们来看线程池要执行的任务： <code>ConsumeRequest</code>。</p>
+<p>代码太长还是大量省略，除了要看 run 方法外，要注意创建 <code>ConsumeRequest</code> 时，需要接收两个队列作为参数， <code>processQueue</code> 和 <code>messageQueue</code>。</p>
+<p>processQueue 暂且就简单理解为待消费的消息队列(local)，messageQueue 就是待拉取的消息队列(remote)。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// ConsumeRequest::run   </span></span>
+<span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> run</span><span style="color:#E1E4E8">() {</span></span>
+<span class="line"><span style="color:#6A737D">  // 首先检查 processQueue.isDropped ...</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">  // 上锁，保证一个队列一次只被一个线程消费</span></span>
+<span class="line"><span style="color:#F97583">    final</span><span style="color:#E1E4E8"> Object objLock </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> messageQueueLock.</span><span style="color:#B392F0">fetchLockObject</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.messageQueue);</span></span>
+<span class="line"><span style="color:#F97583">    synchronized</span><span style="color:#E1E4E8"> (objLock) {</span></span>
+<span class="line"><span style="color:#6A737D">    // 分支判断</span></span>
+<span class="line"><span style="color:#6A737D">    // 如果是广播模式 或者 processQueue 被锁住且锁未过期 则开始进行循环</span></span>
+<span class="line"><span style="color:#F97583">      for</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">boolean</span><span style="color:#E1E4E8"> continueConsume </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> true</span><span style="color:#E1E4E8">; continueConsume;) { </span><span style="color:#6A737D">// 当成 while(continueConsume) 即可</span></span>
+<span class="line"><span style="color:#6A737D">        // 再次 检查 processQueue.isDropped ，是则 break</span></span>
+<span class="line"><span style="color:#F97583">        if</span><span style="color:#E1E4E8">(...){ log </span><span style="color:#F97583">&#x26;</span><span style="color:#F97583"> break</span><span style="color:#E1E4E8">;}</span></span>
+<span class="line"><span style="color:#6A737D">        // 如果是集群模式 且 processQueue 未被锁住，则尝试重新上锁并重新消费</span></span>
+<span class="line"><span style="color:#F97583">        if</span><span style="color:#E1E4E8">(...){</span></span>
+<span class="line"><span style="color:#6A737D">          // 这个方法就是 先对第一个参数 messageQueue 上锁，</span></span>
+<span class="line"><span style="color:#6A737D">          // 如果成功，则 10ms 后重新提交一个 ConsumeRequest 请求，</span></span>
+<span class="line"><span style="color:#6A737D">          // 如果不成功，则 3s 后重新提交一个 ConsumeRequest 请求。</span></span>
+<span class="line"><span style="color:#E1E4E8">          ConsumeMessageOrderlyService.this.</span><span style="color:#B392F0">tryLockLaterAndReconsume</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.messageQueue, </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.processQueue, </span><span style="color:#79B8FF">10</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#F97583">          break</span></span>
+<span class="line"><span style="color:#E1E4E8">        }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // 如果 集群模式 且 processQueue 锁过期，也是 tryLockLaterAndReconsume + break; 跟前面一样。</span></span>
+<span class="line"><span style="color:#F97583">        if</span><span style="color:#E1E4E8">(...){...}</span></span>
+<span class="line"><span style="color:#6A737D">        // 计算真实提交间隔 interval  当前时间 - beginTime，注意 beginTime 在循环外</span></span>
+<span class="line"><span style="color:#F97583">        long</span><span style="color:#E1E4E8"> interval </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> System.</span><span style="color:#B392F0">currentTimeMillis</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">-</span><span style="color:#E1E4E8"> beginTime;</span></span>
+<span class="line"><span style="color:#F97583">        if</span><span style="color:#E1E4E8"> (interval </span><span style="color:#F97583">></span><span style="color:#E1E4E8"> MAX_TIME_CONSUME_CONTINUOUSLY </span><span style="color:#6A737D">/*60s*/</span><span style="color:#E1E4E8">) { </span><span style="color:#6A737D">// MAX_TIME_CONSUME_CONTINUOUSLY 是 rocketmq.client.maxTimeConsumeContinuously 的值。</span></span>
+<span class="line"><span style="color:#E1E4E8">            ConsumeMessageOrderlyService.this.</span><span style="color:#B392F0">submitConsumeRequestLater</span><span style="color:#E1E4E8">(processQueue, messageQueue, </span><span style="color:#79B8FF">10</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#F97583">            break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">        }</span></span>
+<span class="line"><span style="color:#6A737D">        // 以上的四个 if + break 都是为了保证当前消息一定要被消费</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // 然后是消息的批量处理 consumeMessageBatchMaxSize 默认为 1</span></span>
+<span class="line"><span style="color:#6A737D">        // 从 processQueue.takeMessages 方法中就可以看出来，</span></span>
+<span class="line"><span style="color:#6A737D">        // 平时消息是存储于 msgTreeMap 中，只有顺序消费时才取出对应数量消息写入 consumingMsgOrderlyTreeMap</span></span>
+<span class="line"><span style="color:#E1E4E8">         List&#x3C;</span><span style="color:#F97583">MessageExt</span><span style="color:#E1E4E8">> msgs </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.processQueue.</span><span style="color:#B392F0">takeMessages</span><span style="color:#E1E4E8">(consumeBatchSize);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // 创建并装配 ConsumeOrderlyContext 略</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // 这里就是你自己实现的 Consumer.registerMessageListener 里面</span></span>
+<span class="line"><span style="color:#6A737D">        // 注册并实现的 listener 的 consumeMessage 方法的调用。</span></span>
+<span class="line"><span style="color:#6A737D">        // 换句话说这一步就是执行真正的消费</span></span>
+<span class="line"><span style="color:#E1E4E8">        status </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> messageListener.</span><span style="color:#B392F0">consumeMessage</span><span style="color:#E1E4E8">(Collections.</span><span style="color:#B392F0">unmodifiableList</span><span style="color:#E1E4E8">(msgs), context);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // 后面全部略 有兴趣可以自己看，就是一些后续处理 ...</span></span>
+<span class="line"><span style="color:#6A737D">        // 退出循环的条件就是 continueConsume == false；</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // 消费的最后一步， ack 消息</span></span>
+<span class="line"><span style="color:#E1E4E8">         continueConsume </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> ConsumeMessageOrderlyService.this.</span><span style="color:#B392F0">processConsumeResult</span><span style="color:#E1E4E8">(msgs, status, context, </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"><span style="color:#6A737D">      // ...</span></span>
+<span class="line"><span style="color:#E1E4E8">    }</span></span>
+<span class="line"><span style="color:#6A737D">    // ...</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<p>由此我们可以知道顺序消费时，ProcessQueue 会从 msgTreeMap 中取出 batchSize（默认为 1）条消息存入 consumingMsgOrderlyTreeMap 并进行批量消费。</p>
+<p>目前执行器 <code>consumeExecutor</code> 和线程任务 <code>ConsumeRequest</code> 都有了，那么 <code>ConsumeRequest</code> 是如何提交给 <code>consumeExecutor</code> 的工作队列的呢？</p>
+<p>就是 <code>ConsumeMessageOrderlyService::submitConsumeRequest</code> 方法，非常简单，根据参数提供的俩 Queue 来创建一个 <code>ConsumeRequest</code>，然后直接提交。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> submitConsumeRequest</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#F97583">    final</span><span style="color:#E1E4E8"> List</span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8">MessageExt</span><span style="color:#F97583">></span><span style="color:#E1E4E8"> msgs,</span></span>
+<span class="line"><span style="color:#F97583">    final</span><span style="color:#E1E4E8"> ProcessQueue processQueue,</span></span>
+<span class="line"><span style="color:#F97583">    final</span><span style="color:#E1E4E8"> MessageQueue messageQueue,</span></span>
+<span class="line"><span style="color:#F97583">    final</span><span style="color:#F97583"> boolean</span><span style="color:#E1E4E8"> dispathToConsume) {</span></span>
+<span class="line"><span style="color:#F97583">    if</span><span style="color:#E1E4E8"> (dispathToConsume) {</span></span>
+<span class="line"><span style="color:#E1E4E8">        ConsumeRequest consumeRequest </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> ConsumeRequest</span><span style="color:#E1E4E8">(processQueue, messageQueue);</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.consumeExecutor.</span><span style="color:#B392F0">submit</span><span style="color:#E1E4E8">(consumeRequest);</span></span>
+<span class="line"><span style="color:#E1E4E8">    }</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<p>至此，围绕 <code>consumeExecutor</code> 的基本要素已经凑齐。</p>
+<p>接下来我们要来看消息是怎么从 broker 传递过来的，然后经过了哪些处理，最后如何被提交给 <code>consumeExecutor</code> 的。 换句话说就是：<code>ConsumeMessageOrderlyService::submitConsumeRequest</code> 这个方法是如何被调用的。</p>
+<p>为了方便理解，我们就不从 <code>submitConsumeRequest</code> 向上追踪了，读者可以自行从反推验证。</p>
+</li>
+</ul>
+<h3 id="pullmessageservice">PullMessageService</h3>
+<p>还记得前面启动流程中注释了重点的 <code>this.pullMessageService.start();</code> 么。</p>
+<p><code>PullMessageService</code> 是就是负责把消息从 Broker 拉取到 Consumer 本地，并将消息封装成 <code>ConsumeRequest</code> 提交给线程池的重要 Service 。</p>
+<p><code>PullMessageService</code> 内维护一个单线程执行器 <code>scheduledExecutorService</code>，负责定期把 <code>PullRequest</code> 提交到 <code>pullRequestQueue</code> 中。</p>
+<p>同时 <code>PullMessageService</code> 自身也是一个服务线程 (ServiceThread, RocketMQ 内部自定义的抽象类)，<code>PullMessageService</code> 的工作就是不停的从 <code>pullRequestQueue</code> 中取出 <code>PullRequest</code> 并执行 <code>PullMessageService.pullMessage(final PullRequest pullRequest)</code> 方法处理请求。</p>
+<p><code>PullMessageService::pullMessage</code> 实际上也并不会真正对请求进行处理，它只是选择一个 Consumer，通过调用 <code>Consumer.pullMessage(final PullRequest pullRequest)</code> 来处理。 可能是因为 <code>DefaultMQPullConsumerImpl</code> 被弃用的原因，这里它默认所有的 Consumer 都是 <code>DefaultMQPushConsumerImpl</code> 类型，（强制类型转换）。 因此也可以认为是 <code>DefaultMQPushConsumerImpl::pullMessage</code> 才是真正处理 <code>PullRequest</code> 请求的方法。 <code>DefaultMQPushConsumerImpl::pullMessage</code> 的主要工作就是从 broker 上拉消息回来，它里面的 callback 则是对拉回来的消息进行处理，比如解码啊、存入 msgTreeMap 啊、把消息提交给 consumeExecutor 去执行什么的。</p>
+<ul>
+<li>
+<p>PullMessageService 的属性和基础方法</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> class</span><span style="color:#B392F0"> PullMessageService</span><span style="color:#F97583"> extends</span><span style="color:#B392F0"> ServiceThread</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#6A737D">  // 存放 pullRequest 请求的队列</span></span>
+<span class="line"><span style="color:#F97583">  private</span><span style="color:#F97583"> final</span><span style="color:#E1E4E8"> LinkedBlockingQueue&#x3C;</span><span style="color:#F97583">PullRequest</span><span style="color:#E1E4E8">> pullRequestQueue </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#E1E4E8"> LinkedBlockingQueue&#x3C;</span><span style="color:#F97583">PullRequest</span><span style="color:#E1E4E8">>();</span></span>
+<span class="line"><span style="color:#F97583">  private</span><span style="color:#F97583"> final</span><span style="color:#E1E4E8"> MQClientInstance mQClientFactory;</span></span>
+<span class="line"><span style="color:#6A737D">  // 单线程、周期执行</span></span>
+<span class="line"><span style="color:#F97583">  private</span><span style="color:#F97583"> final</span><span style="color:#E1E4E8"> ScheduledExecutorService scheduledExecutorService </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> Executors</span></span>
+<span class="line"><span style="color:#E1E4E8">      .</span><span style="color:#B392F0">newSingleThreadScheduledExecutor</span><span style="color:#E1E4E8">(r </span><span style="color:#F97583">-></span><span style="color:#F97583"> new</span><span style="color:#B392F0"> Thread</span><span style="color:#E1E4E8">(r, </span><span style="color:#9ECBFF">"PullMessageServiceScheduledThread"</span><span style="color:#E1E4E8">));</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">  // 构造方法</span></span>
+<span class="line"><span style="color:#F97583">  public</span><span style="color:#B392F0"> PullMessageService</span><span style="color:#E1E4E8">(MQClientInstance </span><span style="color:#FFAB70">mQClientFactory</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#79B8FF">      this</span><span style="color:#E1E4E8">.mQClientFactory </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> mQClientFactory;</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">  // PullMessageService 的 run 方法</span></span>
+<span class="line"><span style="color:#E1E4E8">  @</span><span style="color:#F97583">Override</span></span>
+<span class="line"><span style="color:#F97583">  public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> run</span><span style="color:#E1E4E8">() {</span></span>
+<span class="line"><span style="color:#E1E4E8">      log.</span><span style="color:#B392F0">info</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">getServiceName</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">+</span><span style="color:#9ECBFF"> " service started"</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">      while</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">isStopped</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#F97583">          try</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#6A737D">              // 从 pullRequestQueue 中取出 pullRequest</span></span>
+<span class="line"><span style="color:#E1E4E8">              PullRequest pullRequest </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.pullRequestQueue.</span><span style="color:#B392F0">take</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#6A737D">              // 转交给 consumer.pullMessage 去执行</span></span>
+<span class="line"><span style="color:#79B8FF">              this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">pullMessage</span><span style="color:#E1E4E8">(pullRequest);</span></span>
+<span class="line"><span style="color:#E1E4E8">          } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (InterruptedException </span><span style="color:#FFAB70">ignored</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">          } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (Exception </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">              log.</span><span style="color:#B392F0">error</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"Pull Message Service Run Method exception"</span><span style="color:#E1E4E8">, e);</span></span>
+<span class="line"><span style="color:#E1E4E8">          }</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">      log.</span><span style="color:#B392F0">info</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">getServiceName</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">+</span><span style="color:#9ECBFF"> " service end"</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span>
+<span class="line"><span style="color:#6A737D">  // ...</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+</li>
+<li>
+<p>pullRequest 存入 pullRequestQueue</p>
+<p>两个方法，<code>executePullRequestImmediately</code> 和 <code>executePullRequestLater</code>。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> executePullRequestImmediately</span><span style="color:#E1E4E8">(</span><span style="color:#F97583">final</span><span style="color:#E1E4E8"> PullRequest pullRequest) {</span></span>
+<span class="line"><span style="color:#F97583">      try</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#79B8FF">          this</span><span style="color:#E1E4E8">.pullRequestQueue.</span><span style="color:#B392F0">put</span><span style="color:#E1E4E8">(pullRequest);</span></span>
+<span class="line"><span style="color:#E1E4E8">      } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (InterruptedException </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">          log.</span><span style="color:#B392F0">error</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"executePullRequestImmediately pullRequestQueue.put"</span><span style="color:#E1E4E8">, e);</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span></code></pre>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> executePullRequestLater</span><span style="color:#E1E4E8">(</span><span style="color:#F97583">final</span><span style="color:#E1E4E8"> PullRequest pullRequest, </span><span style="color:#F97583">final</span><span style="color:#F97583"> long</span><span style="color:#E1E4E8"> timeDelay) {</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#B392F0">isStopped</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#6A737D">        // 就是定时调用 executePullRequestImmediately</span></span>
+<span class="line"><span style="color:#79B8FF">          this</span><span style="color:#E1E4E8">.scheduledExecutorService.</span><span style="color:#B392F0">schedule</span><span style="color:#E1E4E8">(() </span><span style="color:#F97583">-></span><span style="color:#E1E4E8"> PullMessageService.this.</span><span style="color:#B392F0">executePullRequestImmediately</span><span style="color:#E1E4E8">(pullRequest), timeDelay, TimeUnit.MILLISECONDS);</span></span>
+<span class="line"><span style="color:#E1E4E8">      } </span><span style="color:#F97583">else</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#E1E4E8">          log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"PullMessageServiceScheduledThread has shutdown"</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span></code></pre>
+</li>
+<li>
+<p>PullMessageService::pullMessage</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">private</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> pullMessage</span><span style="color:#E1E4E8">(</span><span style="color:#F97583">final</span><span style="color:#E1E4E8"> PullRequest pullRequest) {</span></span>
+<span class="line"><span style="color:#6A737D">      // 从 MQClientInstance.consumerTable 中 以 consumerGroup 为 KEY 取出 consumer</span></span>
+<span class="line"><span style="color:#6A737D">      // 这个 consumer 就是之前 DefaultMQPushConsumerImpl::start 中注册那一步存入 consumerTable 的</span></span>
+<span class="line"><span style="color:#F97583">      final</span><span style="color:#E1E4E8"> MQConsumerInner consumer </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.mQClientFactory.</span><span style="color:#B392F0">selectConsumer</span><span style="color:#E1E4E8">(pullRequest.</span><span style="color:#B392F0">getConsumerGroup</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (consumer </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#6A737D">          // 强转</span></span>
+<span class="line"><span style="color:#E1E4E8">          DefaultMQPushConsumerImpl impl </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> (DefaultMQPushConsumerImpl) consumer;</span></span>
+<span class="line"><span style="color:#6A737D">          // 实际处理</span></span>
+<span class="line"><span style="color:#E1E4E8">          impl.</span><span style="color:#B392F0">pullMessage</span><span style="color:#E1E4E8">(pullRequest);</span></span>
+<span class="line"><span style="color:#E1E4E8">      } </span><span style="color:#F97583">else</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#E1E4E8">          log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"No matched consumer for the PullRequest {}, drop it"</span><span style="color:#E1E4E8">, pullRequest);</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span></code></pre>
+</li>
+<li>
+<p>PullRequest</p>
+<p>看如何处理 <code>PullRequest</code> 请求前，先看一下它是什么。</p>
+<p>简单的说就是拉取消息的请求。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// PullRequest 属性、重要重写 Override 方法</span></span>
+<span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> class</span><span style="color:#B392F0"> PullRequest</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">    private</span><span style="color:#E1E4E8"> String consumerGroup;</span></span>
+<span class="line"><span style="color:#6A737D">    // 这俩 Queue 跟 ConsumeRequest 中语义一致</span></span>
+<span class="line"><span style="color:#6A737D">    // 代表远程 Queue</span></span>
+<span class="line"><span style="color:#6A737D">    // 它里面只存储 topic + brokerName + queueID</span></span>
+<span class="line"><span style="color:#6A737D">    // 这三个属性足够 Consumer 确定自己从哪个 Broker 找到哪个 topic 下的哪个队列</span></span>
+<span class="line"><span style="color:#F97583">    private</span><span style="color:#E1E4E8"> MessageQueue messageQueue;</span></span>
+<span class="line"><span style="color:#6A737D">    // 消息存入的本地 Queue</span></span>
+<span class="line"><span style="color:#6A737D">    // ProcessQueue 可以自己去看一下</span></span>
+<span class="line"><span style="color:#F97583">    private</span><span style="color:#E1E4E8"> ProcessQueue processQueue;</span></span>
+<span class="line"><span style="color:#6A737D">    // 远程 Queue 的 offset，消费进度，消费位点</span></span>
+<span class="line"><span style="color:#F97583">    private</span><span style="color:#F97583"> long</span><span style="color:#E1E4E8"> nextOffset;</span></span>
+<span class="line"><span style="color:#F97583">    private</span><span style="color:#F97583"> boolean</span><span style="color:#E1E4E8"> previouslyLocked </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> false</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">    // hashcode:  (1*31 + consumerGroup.hashcode) * 31 + messageQueue.hashcode</span></span>
+<span class="line"><span style="color:#E1E4E8">    @</span><span style="color:#F97583">Override</span></span>
+<span class="line"><span style="color:#F97583">    public</span><span style="color:#F97583"> int</span><span style="color:#B392F0"> hashCode</span><span style="color:#E1E4E8">() {</span></span>
+<span class="line"><span style="color:#F97583">        final</span><span style="color:#F97583"> int</span><span style="color:#E1E4E8"> prime </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> 31</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">        int</span><span style="color:#E1E4E8"> result </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> 1</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">        result </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> prime </span><span style="color:#F97583">*</span><span style="color:#E1E4E8"> result </span><span style="color:#F97583">+</span><span style="color:#E1E4E8"> ((consumerGroup </span><span style="color:#F97583">==</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) </span><span style="color:#F97583">?</span><span style="color:#79B8FF"> 0</span><span style="color:#F97583"> :</span><span style="color:#E1E4E8"> consumerGroup.</span><span style="color:#B392F0">hashCode</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">        result </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> prime </span><span style="color:#F97583">*</span><span style="color:#E1E4E8"> result </span><span style="color:#F97583">+</span><span style="color:#E1E4E8"> ((messageQueue </span><span style="color:#F97583">==</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) </span><span style="color:#F97583">?</span><span style="color:#79B8FF"> 0</span><span style="color:#F97583"> :</span><span style="color:#E1E4E8"> messageQueue.</span><span style="color:#B392F0">hashCode</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#F97583">        return</span><span style="color:#E1E4E8"> result;</span></span>
+<span class="line"><span style="color:#E1E4E8">    }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">  @</span><span style="color:#F97583">Override</span></span>
+<span class="line"><span style="color:#F97583">  public</span><span style="color:#F97583"> boolean</span><span style="color:#B392F0"> equals</span><span style="color:#E1E4E8">(Object </span><span style="color:#FFAB70">obj</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#F97583"> ==</span><span style="color:#E1E4E8"> obj)</span></span>
+<span class="line"><span style="color:#F97583">          return</span><span style="color:#79B8FF"> true</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (obj </span><span style="color:#F97583">==</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">)</span></span>
+<span class="line"><span style="color:#F97583">          return</span><span style="color:#79B8FF"> false</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (</span><span style="color:#B392F0">getClass</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">!=</span><span style="color:#E1E4E8"> obj.</span><span style="color:#B392F0">getClass</span><span style="color:#E1E4E8">())</span></span>
+<span class="line"><span style="color:#F97583">          return</span><span style="color:#79B8FF"> false</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">      PullRequest other </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> (PullRequest) obj;</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (consumerGroup </span><span style="color:#F97583">==</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#F97583">          if</span><span style="color:#E1E4E8"> (other.consumerGroup </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">)</span></span>
+<span class="line"><span style="color:#F97583">              return</span><span style="color:#79B8FF"> false</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">      } </span><span style="color:#F97583">else</span><span style="color:#F97583"> if</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#E1E4E8">consumerGroup.</span><span style="color:#B392F0">equals</span><span style="color:#E1E4E8">(other.consumerGroup))</span></span>
+<span class="line"><span style="color:#F97583">          return</span><span style="color:#79B8FF"> false</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (messageQueue </span><span style="color:#F97583">==</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#F97583">          if</span><span style="color:#E1E4E8"> (other.messageQueue </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">)</span></span>
+<span class="line"><span style="color:#F97583">              return</span><span style="color:#79B8FF"> false</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">      } </span><span style="color:#F97583">else</span><span style="color:#F97583"> if</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#E1E4E8">messageQueue.</span><span style="color:#B392F0">equals</span><span style="color:#E1E4E8">(other.messageQueue))</span></span>
+<span class="line"><span style="color:#F97583">          return</span><span style="color:#79B8FF"> false</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">      return</span><span style="color:#79B8FF"> true</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<p>它的 hashCode 计算方式类似 String.hashCode，基本上也是基于以下公式：</p>
+<span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mtext> </mtext><mi>f</mi><mo stretchy="false">(</mo><msub><mi>x</mi><mrow><mi>n</mi><mo>+</mo><mn>1</mn></mrow></msub><mo stretchy="false">)</mo><mo>=</mo><mn>31</mn><mo>⋅</mo><mi>f</mi><mo stretchy="false">(</mo><msub><mi>x</mi><mi>n</mi></msub><mo stretchy="false">)</mo><mo>+</mo><msub><mi>x</mi><mrow><mi>n</mi><mo>+</mo><mn>1</mn></mrow></msub></mrow><annotation encoding="application/x-tex">\ f(x_{n+1})= 31 \cdot f(x_n) + x_{n+1}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mspace"> </span><span class="mord mathnormal" style="margin-right:0.1076em;">f</span><span class="mopen">(</span><span class="mord"><span class="mord mathnormal">x</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">n</span><span class="mbin mtight">+</span><span class="mord mtight">1</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2083em;"><span></span></span></span></span></span></span><span class="mclose">)</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">31</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">⋅</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.1076em;">f</span><span class="mopen">(</span><span class="mord"><span class="mord mathnormal">x</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">n</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mclose">)</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6389em;vertical-align:-0.2083em;"></span><span class="mord"><span class="mord mathnormal">x</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">n</span><span class="mbin mtight">+</span><span class="mord mtight">1</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2083em;"><span></span></span></span></span></span></span></span></span></span></span>
+<p>n 是迭代次数，<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>x</mi><mi>n</mi></msub></mrow><annotation encoding="application/x-tex">x_n</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.5806em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal">x</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">n</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span> 是变量，需要计算几次就迭代几次</p>
+<p>顺便提一句，看到 Override hashCode() 和 equals()，那么大概率他是要在某个数据表里作为 key 使用了。</p>
+</li>
+<li>
+<p>DefaultMQPushConsumerImpl::pullMessage</p>
+<p>这个方法也很长，老样子删减，只看主要逻辑，这里我把 pullMessage 的代码分成了三个部分。
+前面控流的部分可以不看，中间 callback 要看一下，核心内容在第三段。</p>
+<p>下面控流这一段可以不看，可全部跳过。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// DefaultMQPushConsumerImpl::pullMessage</span></span>
+<span class="line"><span style="color:#6A737D">// get ProcessQueue</span></span>
+<span class="line"><span style="color:#F97583">final</span><span style="color:#E1E4E8"> ProcessQueue processQueue </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> pullRequest.</span><span style="color:#B392F0">getProcessQueue</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#6A737D">// 控流</span></span>
+<span class="line"><span style="color:#6A737D">// 本地缓存消息数量 processQueue.getMsgCount > 1000 触发控流</span></span>
+<span class="line"><span style="color:#6A737D">// 间隔为 PULL_TIME_DELAY_MILLS_WHEN_FLOW_CONTROL = 50ms</span></span>
+<span class="line"><span style="color:#F97583"> if</span><span style="color:#E1E4E8"> (cachedMessageCount </span><span style="color:#F97583">></span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getPullThresholdForQueue</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#6A737D">   // 控流的处理方式就是前面贴过的 PullMessageService().executePullRequestLater</span></span>
+<span class="line"><span style="color:#6A737D">   // 实际上就是把 pullRequest 重新 put 回 pullRequestQueue</span></span>
+<span class="line"><span style="color:#79B8FF">   this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">executePullRequestLater</span><span style="color:#E1E4E8">(pullRequest, PULL_TIME_DELAY_MILLS_WHEN_FLOW_CONTROL);</span></span>
+<span class="line"><span style="color:#6A737D">   // log ...</span></span>
+<span class="line"><span style="color:#6A737D">   // 然后直接 return</span></span>
+<span class="line"><span style="color:#F97583">   return</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8"> }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D"> // 本地缓存消息 > 100 Mb 触发控流</span></span>
+<span class="line"><span style="color:#6A737D"> // 处理方式同上 代码略</span></span>
+<span class="line"><span style="color:#F97583"> if</span><span style="color:#E1E4E8"> (cachedMessageSizeInMiB </span><span style="color:#F97583">></span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getPullThresholdSizeForQueue</span><span style="color:#E1E4E8">()) {...}</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D"> // 并发消费控流</span></span>
+<span class="line"><span style="color:#6A737D"> // maxSpan > 2000 处理方式同上</span></span>
+<span class="line"><span style="color:#F97583"> if</span><span style="color:#E1E4E8"> (processQueue.</span><span style="color:#B392F0">getMaxSpan</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">></span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getConsumeConcurrentlyMaxSpan</span><span style="color:#E1E4E8">()) {...}</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D"> // 顺序消费</span></span>
+<span class="line"><span style="color:#6A737D"> // 不算是控流、不过处理方式一样  </span></span>
+<span class="line"><span style="color:#F97583"> if</span><span style="color:#E1E4E8"> (processQueue.</span><span style="color:#B392F0">isLocked</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#6A737D">     // pullRequest.isPreviouslyLocked 默认为 false</span></span>
+<span class="line"><span style="color:#F97583">    if</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#E1E4E8">pullRequest.</span><span style="color:#B392F0">isPreviouslyLocked</span><span style="color:#E1E4E8">()) { </span><span style="color:#6A737D">// 首次 pullMessage 会进入这里</span></span>
+<span class="line"><span style="color:#F97583">        long</span><span style="color:#E1E4E8"> offset </span><span style="color:#F97583">=</span><span style="color:#F97583"> -</span><span style="color:#79B8FF">1L</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">        try</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#6A737D">          // 根据默认的初始消费位点（见基础概念-消费位点部分） 计算实际消费位点</span></span>
+<span class="line"><span style="color:#6A737D">          // 这个可以自己去看代码，或者看书也行</span></span>
+<span class="line"><span style="color:#E1E4E8">            offset </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.rebalanceImpl.</span><span style="color:#B392F0">computePullFromWhereWithException</span><span style="color:#E1E4E8">(pullRequest.</span><span style="color:#B392F0">getMessageQueue</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">        } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (Exception </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#79B8FF">            this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">executePullRequestLater</span><span style="color:#E1E4E8">(pullRequest, pullTimeDelayMillsWhenException);</span></span>
+<span class="line"><span style="color:#E1E4E8">            log.</span><span style="color:#B392F0">error</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"Failed to compute pull offset, pullResult: {}"</span><span style="color:#E1E4E8">, pullRequest, e);</span></span>
+<span class="line"><span style="color:#F97583">            return</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">        }</span></span>
+<span class="line"><span style="color:#6A737D">        // broker 异常 or readFile 异常时会为 true，也就是 offset 为 -1</span></span>
+<span class="line"><span style="color:#6A737D">        // offset 如果正常会后面会设置为 pullRequest.nextOffset 的值</span></span>
+<span class="line"><span style="color:#F97583">        boolean</span><span style="color:#E1E4E8"> brokerBusy </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> offset </span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8"> pullRequest.</span><span style="color:#B392F0">getNextOffset</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">        log.</span><span style="color:#B392F0">info</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"the first time to pull message, so fix offset from broker. pullRequest: {} NewOffset: {} brokerBusy: {}"</span><span style="color:#E1E4E8">,</span></span>
+<span class="line"><span style="color:#E1E4E8">            pullRequest, offset, brokerBusy);</span></span>
+<span class="line"><span style="color:#F97583">        if</span><span style="color:#E1E4E8"> (brokerBusy) {</span></span>
+<span class="line"><span style="color:#E1E4E8">            log.</span><span style="color:#B392F0">info</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"[NOTIFYME]the first time to pull message, but pull request offset larger than broker consume offset. pullRequest: {} NewOffset: {}"</span><span style="color:#E1E4E8">,</span></span>
+<span class="line"><span style="color:#E1E4E8">                pullRequest, offset);</span></span>
+<span class="line"><span style="color:#E1E4E8">        }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">        pullRequest.</span><span style="color:#B392F0">setPreviouslyLocked</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">true</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">        pullRequest.</span><span style="color:#B392F0">setNextOffset</span><span style="color:#E1E4E8">(offset);</span></span>
+<span class="line"><span style="color:#E1E4E8">    }</span></span>
+<span class="line"><span style="color:#E1E4E8">} </span><span style="color:#F97583">else</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#6A737D">    // pullTimeDelayMillsWhenException 默认 3000ms</span></span>
+<span class="line"><span style="color:#79B8FF">    this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">executePullRequestLater</span><span style="color:#E1E4E8">(pullRequest, pullTimeDelayMillsWhenException);</span></span>
+<span class="line"><span style="color:#E1E4E8">    log.</span><span style="color:#B392F0">info</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"pull message later because not locked in broker, {}"</span><span style="color:#E1E4E8">, pullRequest);</span></span>
+<span class="line"><span style="color:#F97583">    return</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<p>然后来看第二部分，一个老长的 callback，主要看 onSuccess 方法，它是给 consumer 发起异步请求成功时用的。主要功能就是把拉回来的数据解码为 msgList 然后存入 msgTreeMap 以便消费，最后调用 consumeMessageService.submitConsumeRequest 提交复制消费的执行器执行。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// DefaultMQPushConsumerImpl::pullMessage  </span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">PullCallback pullCallback </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> PullCallback</span><span style="color:#E1E4E8">() {</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">  @</span><span style="color:#F97583">Override</span></span>
+<span class="line"><span style="color:#F97583">  public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> onSuccess</span><span style="color:#E1E4E8">(PullResult </span><span style="color:#FFAB70">pullResult</span><span style="color:#E1E4E8">){</span></span>
+<span class="line"><span style="color:#6A737D">    // 对从 broker 上拉回来的消息进行解码过滤等处理。</span></span>
+<span class="line"><span style="color:#E1E4E8">    pullResult </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> DefaultMQPushConsumerImpl.this.pullAPIWrapper.</span><span style="color:#B392F0">processPullResult</span><span style="color:#E1E4E8">(pullRequest.</span><span style="color:#B392F0">getMessageQueue</span><span style="color:#E1E4E8">(), pullResult,</span></span>
+<span class="line"><span style="color:#E1E4E8">        subscriptionData);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">    switch</span><span style="color:#E1E4E8"> (pullResult.</span><span style="color:#B392F0">getPullStatus</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#F97583">        case</span><span style="color:#E1E4E8"> FOUND</span><span style="color:#F97583">:</span><span style="color:#6A737D"> // FOUND 就是代表 从 Broker 拉回了新消息</span></span>
+<span class="line"><span style="color:#F97583">            long</span><span style="color:#E1E4E8"> prevRequestOffset </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> pullRequest.</span><span style="color:#B392F0">getNextOffset</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">            pullRequest.</span><span style="color:#B392F0">setNextOffset</span><span style="color:#E1E4E8">(pullResult.</span><span style="color:#B392F0">getNextBeginOffset</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">            // 状态信息的处理 略 ...</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">            long</span><span style="color:#E1E4E8"> firstMsgOffset </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> Long.MAX_VALUE;</span></span>
+<span class="line"><span style="color:#6A737D">            // MsgFoundList 为空，立刻再提交一个 pullRequest 到队列中</span></span>
+<span class="line"><span style="color:#F97583">            if</span><span style="color:#E1E4E8"> (pullResult.</span><span style="color:#B392F0">getMsgFoundList</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">==</span><span style="color:#79B8FF"> null</span><span style="color:#F97583"> ||</span><span style="color:#E1E4E8"> pullResult.</span><span style="color:#B392F0">getMsgFoundList</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">isEmpty</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                DefaultMQPushConsumerImpl.this.</span><span style="color:#B392F0">executePullRequestImmediately</span><span style="color:#E1E4E8">(pullRequest);</span></span>
+<span class="line"><span style="color:#E1E4E8">            } </span><span style="color:#F97583">else</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#6A737D">                // 拉回的第一条消息的 offset</span></span>
+<span class="line"><span style="color:#E1E4E8">                firstMsgOffset </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> pullResult.</span><span style="color:#B392F0">getMsgFoundList</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">get</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">0</span><span style="color:#E1E4E8">).</span><span style="color:#B392F0">getQueueOffset</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#6A737D">                // 状态处理，略</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                // 就是存入 msgTreeMap ，顺便同步维护 ProcessQueue 的属性</span></span>
+<span class="line"><span style="color:#6A737D">                // 只要 msgTreeMap 不为空，且 ProcessQueue 不处于 消费中的状态，就返回 true</span></span>
+<span class="line"><span style="color:#6A737D">                // 其他情况则返回 false</span></span>
+<span class="line"><span style="color:#F97583">                boolean</span><span style="color:#E1E4E8"> dispatchToConsume </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> processQueue.</span><span style="color:#B392F0">putMessage</span><span style="color:#E1E4E8">(pullResult.</span><span style="color:#B392F0">getMsgFoundList</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#6A737D">                // 然后就来到了 consumeMessageService.submitConsumeRequest</span></span>
+<span class="line"><span style="color:#6A737D">                // 也就是前文讲的 创建 ConsumeRequest 并提交给 consumeExecutor 去执行。</span></span>
+<span class="line"><span style="color:#6A737D">                // 这方法有两种实现，顺序消费/并发消费</span></span>
+<span class="line"><span style="color:#6A737D">                // dispatchToConsume 参数仅作用于顺序消费，如果是 false 则不会执行</span></span>
+<span class="line"><span style="color:#6A737D">                // 并发消费无所谓顺序，所以 dispatchToConsume 参数就没啥用</span></span>
+<span class="line"><span style="color:#E1E4E8">                DefaultMQPushConsumerImpl.this.consumeMessageService.</span><span style="color:#B392F0">submitConsumeRequest</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#E1E4E8">                    pullResult.</span><span style="color:#B392F0">getMsgFoundList</span><span style="color:#E1E4E8">(),</span></span>
+<span class="line"><span style="color:#E1E4E8">                    processQueue,</span></span>
+<span class="line"><span style="color:#E1E4E8">                    pullRequest.</span><span style="color:#B392F0">getMessageQueue</span><span style="color:#E1E4E8">(),</span></span>
+<span class="line"><span style="color:#E1E4E8">                    dispatchToConsume);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                // 这个 PullInterval 拉取间隔默认是0 ，如果大于0了自然就是等会儿再去拉取。</span></span>
+<span class="line"><span style="color:#F97583">                if</span><span style="color:#E1E4E8"> (DefaultMQPushConsumerImpl.this.defaultMQPushConsumer.</span><span style="color:#B392F0">getPullInterval</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">></span><span style="color:#79B8FF"> 0</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                    DefaultMQPushConsumerImpl.this.</span><span style="color:#B392F0">executePullRequestLater</span><span style="color:#E1E4E8">(pullRequest,</span></span>
+<span class="line"><span style="color:#E1E4E8">                        DefaultMQPushConsumerImpl.this.defaultMQPushConsumer.</span><span style="color:#B392F0">getPullInterval</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">                } </span><span style="color:#F97583">else</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#6A737D">                    // PullInterval == 0 就立即拉取</span></span>
+<span class="line"><span style="color:#E1E4E8">                    DefaultMQPushConsumerImpl.this.</span><span style="color:#B392F0">executePullRequestImmediately</span><span style="color:#E1E4E8">(pullRequest);</span></span>
+<span class="line"><span style="color:#E1E4E8">                }</span></span>
+<span class="line"><span style="color:#E1E4E8">            }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">            if</span><span style="color:#E1E4E8"> (pullResult.</span><span style="color:#B392F0">getNextBeginOffset</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8"> prevRequestOffset</span></span>
+<span class="line"><span style="color:#F97583">                ||</span><span style="color:#E1E4E8"> firstMsgOffset </span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8"> prevRequestOffset) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#9ECBFF">                    "[BUG] pull message result maybe data wrong, nextBeginOffset: {} firstMsgOffset: {} prevRequestOffset: {}"</span><span style="color:#E1E4E8">,</span></span>
+<span class="line"><span style="color:#E1E4E8">                    pullResult.</span><span style="color:#B392F0">getNextBeginOffset</span><span style="color:#E1E4E8">(),</span></span>
+<span class="line"><span style="color:#E1E4E8">                    firstMsgOffset,</span></span>
+<span class="line"><span style="color:#E1E4E8">                    prevRequestOffset);</span></span>
+<span class="line"><span style="color:#E1E4E8">            }</span></span>
+<span class="line"><span style="color:#F97583">            break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">        case</span><span style="color:#E1E4E8"> NO_NEW_MSG</span><span style="color:#F97583">:</span><span style="color:#6A737D"> // 没有新消息</span></span>
+<span class="line"><span style="color:#F97583">        case</span><span style="color:#E1E4E8"> NO_MATCHED_MSG</span><span style="color:#F97583">:</span><span style="color:#6A737D"> // 没有匹配的消息</span></span>
+<span class="line"><span style="color:#E1E4E8">            pullRequest.</span><span style="color:#B392F0">setNextOffset</span><span style="color:#E1E4E8">(pullResult.</span><span style="color:#B392F0">getNextBeginOffset</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#6A737D">            // 更新 offset,本地 or local 两种方式</span></span>
+<span class="line"><span style="color:#E1E4E8">            DefaultMQPushConsumerImpl.this.</span><span style="color:#B392F0">correctTagsOffset</span><span style="color:#E1E4E8">(pullRequest);</span></span>
+<span class="line"><span style="color:#E1E4E8">            DefaultMQPushConsumerImpl.this.</span><span style="color:#B392F0">executePullRequestImmediately</span><span style="color:#E1E4E8">(pullRequest);</span></span>
+<span class="line"><span style="color:#F97583">            break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">        case</span><span style="color:#E1E4E8"> OFFSET_ILLEGAL</span><span style="color:#F97583">:</span><span style="color:#6A737D"> // 偏移量非法</span></span>
+<span class="line"><span style="color:#E1E4E8">            log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"the pull request offset illegal, {} {}"</span><span style="color:#E1E4E8">,</span></span>
+<span class="line"><span style="color:#E1E4E8">                pullRequest.</span><span style="color:#B392F0">toString</span><span style="color:#E1E4E8">(), pullResult.</span><span style="color:#B392F0">toString</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">            pullRequest.</span><span style="color:#B392F0">setNextOffset</span><span style="color:#E1E4E8">(pullResult.</span><span style="color:#B392F0">getNextBeginOffset</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">            pullRequest.</span><span style="color:#B392F0">getProcessQueue</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">setDropped</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">true</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">            DefaultMQPushConsumerImpl.this.</span><span style="color:#B392F0">executeTaskLater</span><span style="color:#E1E4E8">(() </span><span style="color:#F97583">-></span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#F97583">              try</span><span style="color:#E1E4E8"> { </span><span style="color:#6A737D">// 重新计算并更新偏移量，移除当前 processQueue</span></span>
+<span class="line"><span style="color:#6A737D">                    // 这部分就不展开了</span></span>
+<span class="line"><span style="color:#E1E4E8">                    DefaultMQPushConsumerImpl.this.offsetStore.</span><span style="color:#B392F0">updateOffset</span><span style="color:#E1E4E8">(pullRequest.</span><span style="color:#B392F0">getMessageQueue</span><span style="color:#E1E4E8">(),pullRequest.</span><span style="color:#B392F0">getNextOffset</span><span style="color:#E1E4E8">(),</span><span style="color:#79B8FF">false</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">                    DefaultMQPushConsumerImpl.this.offsetStore.</span><span style="color:#B392F0">persist</span><span style="color:#E1E4E8">(pullRequest.</span><span style="color:#B392F0">getMessageQueue</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">                    DefaultMQPushConsumerImpl.this.rebalanceImpl.</span><span style="color:#B392F0">removeProcessQueue</span><span style="color:#E1E4E8">(pullRequest.</span><span style="color:#B392F0">getMessageQueue</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">                    log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"fix the pull request offset, {}"</span><span style="color:#E1E4E8">, pullRequest);</span></span>
+<span class="line"><span style="color:#E1E4E8">                } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (Throwable </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                    log.</span><span style="color:#B392F0">error</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"executeTaskLater Exception"</span><span style="color:#E1E4E8">, e);</span></span>
+<span class="line"><span style="color:#E1E4E8">                }</span></span>
+<span class="line"><span style="color:#E1E4E8">            }, </span><span style="color:#79B8FF">10000</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#F97583">            break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">        default:</span></span>
+<span class="line"><span style="color:#F97583">            break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">    }</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">  @</span><span style="color:#F97583">Override</span></span>
+<span class="line"><span style="color:#F97583">  public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> onException</span><span style="color:#E1E4E8">(Throwable </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">){</span></span>
+<span class="line"><span style="color:#E1E4E8">    ...</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<p>最后是第三部分，对 broker 发起拉取消息请求：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// 3rd part</span></span>
+<span class="line"><span style="color:#F97583">  boolean</span><span style="color:#E1E4E8"> commitOffsetEnable </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> false</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">  long</span><span style="color:#E1E4E8"> commitOffsetValue </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> 0L</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#6A737D">  // 读取消费位点，分顺序/集群两种实现，不过集群也是从本地内存里读</span></span>
+<span class="line"><span style="color:#F97583">  if</span><span style="color:#E1E4E8"> (MessageModel.CLUSTERING </span><span style="color:#F97583">==</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getMessageModel</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#E1E4E8">      commitOffsetValue </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.offsetStore.</span><span style="color:#B392F0">readOffset</span><span style="color:#E1E4E8">(pullRequest.</span><span style="color:#B392F0">getMessageQueue</span><span style="color:#E1E4E8">(), ReadOffsetType.READ_FROM_MEMORY);</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (commitOffsetValue </span><span style="color:#F97583">></span><span style="color:#79B8FF"> 0</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">          commitOffsetEnable </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> true</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">  String subExpression </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">  boolean</span><span style="color:#E1E4E8"> classFilter </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> false</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#6A737D">  // 从 rebalanceImpl 中根据 topic 拿到订阅数据</span></span>
+<span class="line"><span style="color:#E1E4E8">  SubscriptionData sd </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.rebalanceImpl.</span><span style="color:#B392F0">getSubscriptionInner</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">get</span><span style="color:#E1E4E8">(pullRequest.</span><span style="color:#B392F0">getMessageQueue</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">getTopic</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#F97583">  if</span><span style="color:#E1E4E8"> (sd </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#6A737D">          // isPostSubscriptionWhenPull 是否每次 pull 的时候都更新订阅关系 ，默认 false</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">isPostSubscriptionWhenPull</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">&#x26;&#x26;</span><span style="color:#F97583"> !</span><span style="color:#E1E4E8">sd.</span><span style="color:#B392F0">isClassFilterMode</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#E1E4E8">          subExpression </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> sd.</span><span style="color:#B392F0">getSubString</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">      classFilter </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> sd.</span><span style="color:#B392F0">isClassFilterMode</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">  int</span><span style="color:#E1E4E8"> sysFlag </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> PullSysFlag.</span><span style="color:#B392F0">buildSysFlag</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#E1E4E8">      commitOffsetEnable, </span><span style="color:#6A737D">// commitOffset</span></span>
+<span class="line"><span style="color:#79B8FF">      true</span><span style="color:#E1E4E8">, </span><span style="color:#6A737D">// suspend</span></span>
+<span class="line"><span style="color:#E1E4E8">      subExpression </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">, </span><span style="color:#6A737D">// subscription</span></span>
+<span class="line"><span style="color:#E1E4E8">      classFilter </span><span style="color:#6A737D">// class filter</span></span>
+<span class="line"><span style="color:#E1E4E8">  );</span></span>
+<span class="line"><span style="color:#F97583">  try</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#6A737D">      // 最后 netty client 发起拉消息的请求，这就不展开了</span></span>
+<span class="line"><span style="color:#79B8FF">      this</span><span style="color:#E1E4E8">.pullAPIWrapper.</span><span style="color:#B392F0">pullKernelImpl</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#E1E4E8">          pullRequest.</span><span style="color:#B392F0">getMessageQueue</span><span style="color:#E1E4E8">(),</span></span>
+<span class="line"><span style="color:#E1E4E8">          subExpression,</span></span>
+<span class="line"><span style="color:#E1E4E8">          subscriptionData.</span><span style="color:#B392F0">getExpressionType</span><span style="color:#E1E4E8">(),</span></span>
+<span class="line"><span style="color:#E1E4E8">          subscriptionData.</span><span style="color:#B392F0">getSubVersion</span><span style="color:#E1E4E8">(),</span></span>
+<span class="line"><span style="color:#E1E4E8">          pullRequest.</span><span style="color:#B392F0">getNextOffset</span><span style="color:#E1E4E8">(),</span></span>
+<span class="line"><span style="color:#79B8FF">          this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getPullBatchSize</span><span style="color:#E1E4E8">(),</span></span>
+<span class="line"><span style="color:#E1E4E8">          sysFlag,</span></span>
+<span class="line"><span style="color:#E1E4E8">          commitOffsetValue,</span></span>
+<span class="line"><span style="color:#E1E4E8">          BROKER_SUSPEND_MAX_TIME_MILLIS,</span></span>
+<span class="line"><span style="color:#E1E4E8">          CONSUMER_TIMEOUT_MILLIS_WHEN_SUSPEND,</span></span>
+<span class="line"><span style="color:#E1E4E8">          CommunicationMode.ASYNC,</span></span>
+<span class="line"><span style="color:#E1E4E8">          pullCallback</span></span>
+<span class="line"><span style="color:#E1E4E8">      );</span></span>
+<span class="line"><span style="color:#E1E4E8">  } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (Exception </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">      log.</span><span style="color:#B392F0">error</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"pullKernelImpl exception"</span><span style="color:#E1E4E8">, e);</span></span>
+<span class="line"><span style="color:#79B8FF">      this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">executePullRequestLater</span><span style="color:#E1E4E8">(pullRequest, pullTimeDelayMillsWhenException);</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span></code></pre>
+</li>
+</ul>
+<h3 id="负载均衡">负载均衡</h3>
+<p>rebalance 这一层从理论模型角度看是加在消费行为之前的，主要针对集群消费模式。</p>
+<p>实际实现方式是，负载均衡器每隔 20s 对远程 Queue 上锁，然后执行 doRebalance，最后释放锁。</p>
+<p>换句话说就是消费组内的每个 consumer 都只管从 processQueue 中取出消息进行消费，而负载均衡器则利用分配策略为 consumer 分配他应该消费哪些消息。</p>
+<ul>
+<li>基本组成</li>
+</ul>
+<p><code>RebalanceImpl</code> 是个抽象类，有三个子类，<code>RebalanceLitePullImpl</code>，<code>RebalancePullImpl</code>，<code>RebalancePushImpl</code>。 很明显就是对应三种 consumer 实现类。
+以 Push 模式为例，负载均衡器内部维护如下三个数据表：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">protected</span><span style="color:#F97583"> final</span><span style="color:#E1E4E8"> ConcurrentMap&#x3C;</span><span style="color:#F97583">MessageQueue</span><span style="color:#E1E4E8">, </span><span style="color:#F97583">ProcessQueue</span><span style="color:#E1E4E8">> processQueueTable </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#E1E4E8"> ConcurrentHashMap&#x3C;</span><span style="color:#F97583">MessageQueue</span><span style="color:#E1E4E8">, </span><span style="color:#F97583">ProcessQueue</span><span style="color:#E1E4E8">>(</span><span style="color:#79B8FF">64</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#F97583">protected</span><span style="color:#F97583"> final</span><span style="color:#E1E4E8"> ConcurrentMap</span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8">String</span><span style="color:#6A737D">/* topic */</span><span style="color:#E1E4E8">, Set&#x3C;</span><span style="color:#F97583">MessageQueue</span><span style="color:#E1E4E8">></span><span style="color:#F97583">></span><span style="color:#E1E4E8"> topicSubscribeInfoTable </span><span style="color:#F97583">=</span></span>
+<span class="line"><span style="color:#F97583">    new</span><span style="color:#E1E4E8"> ConcurrentHashMap&#x3C;</span><span style="color:#F97583">String</span><span style="color:#E1E4E8">, Set&#x3C;</span><span style="color:#F97583">MessageQueue</span><span style="color:#E1E4E8">>>();</span></span>
+<span class="line"><span style="color:#F97583">protected</span><span style="color:#F97583"> final</span><span style="color:#E1E4E8"> ConcurrentMap</span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8">String </span><span style="color:#6A737D">/* topic */</span><span style="color:#E1E4E8">, SubscriptionData</span><span style="color:#F97583">></span><span style="color:#E1E4E8"> subscriptionInner </span><span style="color:#F97583">=</span></span>
+<span class="line"><span style="color:#F97583">    new</span><span style="color:#E1E4E8"> ConcurrentHashMap&#x3C;</span><span style="color:#F97583">String</span><span style="color:#E1E4E8">, </span><span style="color:#F97583">SubscriptionData</span><span style="color:#E1E4E8">>();</span></span></code></pre>
+<p>四条属性，在 consumer 启动阶段初始化（实际上 subscriptionInner 也会初始化）：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.rebalanceImpl.</span><span style="color:#B392F0">setConsumerGroup</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getConsumerGroup</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.rebalanceImpl.</span><span style="color:#B392F0">setMessageModel</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getMessageModel</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.rebalanceImpl.</span><span style="color:#B392F0">setAllocateMessageQueueStrategy</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQPushConsumer.</span><span style="color:#B392F0">getAllocateMessageQueueStrategy</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.rebalanceImpl.</span><span style="color:#B392F0">setmQClientFactory</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.mQClientFactory);</span></span>
+<span class="line"></span></code></pre>
+<p>构造方法：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">public</span><span style="color:#B392F0"> RebalancePushImpl</span><span style="color:#E1E4E8">(DefaultMQPushConsumerImpl defaultMQPushConsumerImpl) {</span></span>
+<span class="line"><span style="color:#79B8FF">      this</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">null</span><span style="color:#E1E4E8">, </span><span style="color:#79B8FF">null</span><span style="color:#E1E4E8">, </span><span style="color:#79B8FF">null</span><span style="color:#E1E4E8">, </span><span style="color:#79B8FF">null</span><span style="color:#E1E4E8">, defaultMQPushConsumerImpl);</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span></code></pre>
+<p>负载均衡的实现和 consumer 的实现要对应。</p>
+<p>延迟解锁的值默认为 20s，也就是一个负载均衡器远程上锁的周期：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">private</span><span style="color:#F97583"> final</span><span style="color:#F97583"> static</span><span style="color:#F97583"> long</span><span style="color:#E1E4E8"> UNLOCK_DELAY_TIME_MILLS </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> Long.</span><span style="color:#B392F0">parseLong</span><span style="color:#E1E4E8">(System.</span><span style="color:#B392F0">getProperty</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"rocketmq.client.unlockDelayTimeMills"</span><span style="color:#E1E4E8">, </span><span style="color:#9ECBFF">"20000"</span><span style="color:#E1E4E8">));</span></span></code></pre>
+<p>负责执行负载均衡任务的是 <code>RebalanceService</code>。</p>
+<p>它的工作就是 20s 执行一次负载均衡：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// RebalanceService::run</span></span>
+<span class="line"><span style="color:#F97583">while</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">isStopped</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#79B8FF">   this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">waitForRunning</span><span style="color:#E1E4E8">(waitInterval);</span></span>
+<span class="line"><span style="color:#79B8FF">   this</span><span style="color:#E1E4E8">.mqClientFactory.</span><span style="color:#B392F0">doRebalance</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<ul>
+<li>负载均衡操作 RebalanceImpl::doRebalance</li>
+</ul>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// RebalanceImpl::doRebalance  </span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">// isOder 在 Pull 模式为 false，Push 模式根据 consumer.isConsumeOrderly 判断</span></span>
+<span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> doRebalance</span><span style="color:#E1E4E8">(</span><span style="color:#F97583">final</span><span style="color:#F97583"> boolean</span><span style="color:#E1E4E8"> isOrder) {</span></span>
+<span class="line"><span style="color:#E1E4E8">    Map&#x3C;</span><span style="color:#F97583">String</span><span style="color:#E1E4E8">, </span><span style="color:#F97583">SubscriptionData</span><span style="color:#E1E4E8">> subTable </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">getSubscriptionInner</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">    if</span><span style="color:#E1E4E8"> (subTable </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#F97583">        for</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">final</span><span style="color:#E1E4E8"> Map.Entry&#x3C;</span><span style="color:#F97583">String</span><span style="color:#E1E4E8">, </span><span style="color:#F97583">SubscriptionData</span><span style="color:#E1E4E8">> entry </span><span style="color:#F97583">:</span><span style="color:#E1E4E8"> subTable.</span><span style="color:#B392F0">entrySet</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#F97583">            final</span><span style="color:#E1E4E8"> String topic </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> entry.</span><span style="color:#B392F0">getKey</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">            try</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#6A737D">                // this one</span></span>
+<span class="line"><span style="color:#79B8FF">                this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">rebalanceByTopic</span><span style="color:#E1E4E8">(topic, isOrder);</span></span>
+<span class="line"><span style="color:#E1E4E8">            } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (Throwable </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#F97583">                if</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#E1E4E8">topic.</span><span style="color:#B392F0">startsWith</span><span style="color:#E1E4E8">(MixAll.RETRY_GROUP_TOPIC_PREFIX)) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                    log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"rebalanceByTopic Exception"</span><span style="color:#E1E4E8">, e);</span></span>
+<span class="line"><span style="color:#E1E4E8">                }</span></span>
+<span class="line"><span style="color:#E1E4E8">            }</span></span>
+<span class="line"><span style="color:#E1E4E8">        }</span></span>
+<span class="line"><span style="color:#E1E4E8">    }</span></span>
+<span class="line"><span style="color:#6A737D">    // 从 processQueueTable 中剔除订阅关系错误的消息</span></span>
+<span class="line"><span style="color:#79B8FF">    this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">truncateMessageQueueNotMyTopic</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span>
+<span class="line"></span></code></pre>
+<p>然后来看 <code>RebalanceImpl::rebalanceByTopic</code>：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">private</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> rebalanceByTopic</span><span style="color:#E1E4E8">(</span><span style="color:#F97583">final</span><span style="color:#E1E4E8"> String topic, </span><span style="color:#F97583">final</span><span style="color:#F97583"> boolean</span><span style="color:#E1E4E8"> isOrder) {</span></span>
+<span class="line"><span style="color:#F97583">     switch</span><span style="color:#E1E4E8"> (messageModel) {</span></span>
+<span class="line"><span style="color:#F97583">         case</span><span style="color:#E1E4E8"> BROADCASTING</span><span style="color:#F97583">:</span><span style="color:#E1E4E8"> { </span><span style="color:#6A737D">// 广播模式跟负载均衡这个概念其实没啥关系</span></span>
+<span class="line"><span style="color:#6A737D">              // 略 ...</span></span>
+<span class="line"><span style="color:#F97583">             break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">         }</span></span>
+<span class="line"><span style="color:#F97583">         case</span><span style="color:#E1E4E8"> CLUSTERING</span><span style="color:#F97583">:</span><span style="color:#E1E4E8"> { </span><span style="color:#6A737D">// 主要看集群模式  </span></span>
+<span class="line"><span style="color:#6A737D">           // topic 下的 MessageQueue 集合</span></span>
+<span class="line"><span style="color:#E1E4E8">             Set&#x3C;</span><span style="color:#F97583">MessageQueue</span><span style="color:#E1E4E8">> mqSet </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.topicSubscribeInfoTable.</span><span style="color:#B392F0">get</span><span style="color:#E1E4E8">(topic);</span></span>
+<span class="line"><span style="color:#6A737D">             // cidAll 就是 topic 对应的 消费组下的所有 consumer 的 id 列表</span></span>
+<span class="line"><span style="color:#E1E4E8">             List&#x3C;</span><span style="color:#F97583">String</span><span style="color:#E1E4E8">> cidAll </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.mQClientFactory.</span><span style="color:#B392F0">findConsumerIdList</span><span style="color:#E1E4E8">(topic, consumerGroup);</span></span>
+<span class="line"><span style="color:#F97583">             if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">null</span><span style="color:#F97583"> ==</span><span style="color:#E1E4E8"> mqSet) {</span></span>
+<span class="line"><span style="color:#F97583">                 if</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#E1E4E8">topic.</span><span style="color:#B392F0">startsWith</span><span style="color:#E1E4E8">(MixAll.RETRY_GROUP_TOPIC_PREFIX)) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                     log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"doRebalance, {}, but the topic[{}] not exist."</span><span style="color:#E1E4E8">, consumerGroup, topic);</span></span>
+<span class="line"><span style="color:#E1E4E8">                 }</span></span>
+<span class="line"><span style="color:#E1E4E8">             }</span></span>
+<span class="line"><span style="color:#F97583">             if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">null</span><span style="color:#F97583"> ==</span><span style="color:#E1E4E8"> cidAll) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                 log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"doRebalance, {} {}, get consumer id list failed"</span><span style="color:#E1E4E8">, consumerGroup, topic);</span></span>
+<span class="line"><span style="color:#E1E4E8">             }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">             if</span><span style="color:#E1E4E8"> (mqSet </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#F97583"> &#x26;&#x26;</span><span style="color:#E1E4E8"> cidAll </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                 List&#x3C;</span><span style="color:#F97583">MessageQueue</span><span style="color:#E1E4E8">> mqAll </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#E1E4E8"> ArrayList&#x3C;</span><span style="color:#F97583">MessageQueue</span><span style="color:#E1E4E8">>();</span></span>
+<span class="line"><span style="color:#E1E4E8">                 mqAll.</span><span style="color:#B392F0">addAll</span><span style="color:#E1E4E8">(mqSet);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                 // 排序，保证每个 consumer 上都是一致的。</span></span>
+<span class="line"><span style="color:#E1E4E8">                 Collections.</span><span style="color:#B392F0">sort</span><span style="color:#E1E4E8">(mqAll);</span></span>
+<span class="line"><span style="color:#E1E4E8">                 Collections.</span><span style="color:#B392F0">sort</span><span style="color:#E1E4E8">(cidAll);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">                 AllocateMessageQueueStrategy strategy </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.allocateMessageQueueStrategy;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">                 List&#x3C;</span><span style="color:#F97583">MessageQueue</span><span style="color:#E1E4E8">> allocateResult </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">                 try</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#6A737D">                    // 根据不同策略来分配</span></span>
+<span class="line"><span style="color:#E1E4E8">                     allocateResult </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> strategy.</span><span style="color:#B392F0">allocate</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#79B8FF">                         this</span><span style="color:#E1E4E8">.consumerGroup,</span></span>
+<span class="line"><span style="color:#79B8FF">                         this</span><span style="color:#E1E4E8">.mQClientFactory.</span><span style="color:#B392F0">getClientId</span><span style="color:#E1E4E8">(),</span></span>
+<span class="line"><span style="color:#E1E4E8">                         mqAll,</span></span>
+<span class="line"><span style="color:#E1E4E8">                         cidAll);</span></span>
+<span class="line"><span style="color:#E1E4E8">                 } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (Throwable </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                     log.</span><span style="color:#B392F0">error</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"AllocateMessageQueueStrategy.allocate Exception. allocateMessageQueueStrategyName={}"</span><span style="color:#E1E4E8">, strategy.</span><span style="color:#B392F0">getName</span><span style="color:#E1E4E8">(),</span></span>
+<span class="line"><span style="color:#E1E4E8">                         e);</span></span>
+<span class="line"><span style="color:#F97583">                     return</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">                 }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">                 Set&#x3C;</span><span style="color:#F97583">MessageQueue</span><span style="color:#E1E4E8">> allocateResultSet </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#E1E4E8"> HashSet&#x3C;</span><span style="color:#F97583">MessageQueue</span><span style="color:#E1E4E8">>();</span></span>
+<span class="line"><span style="color:#F97583">                 if</span><span style="color:#E1E4E8"> (allocateResult </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                     allocateResultSet.</span><span style="color:#B392F0">addAll</span><span style="color:#E1E4E8">(allocateResult);</span></span>
+<span class="line"><span style="color:#E1E4E8">                 }</span></span>
+<span class="line"><span style="color:#6A737D">                 // 遍历 processQueueTable，根据 allocateResultSet 剔除无效队列，添加新队列失败时，重新计算消费位点并重拉消息。</span></span>
+<span class="line"><span style="color:#6A737D">                 // 只要对 processQueueTable 进行修改就会返回 true ，nothing touched return false</span></span>
+<span class="line"><span style="color:#6A737D">                 // 通常是消费组内的 consumer 数量发生变化，然后负载均衡器就要给 consumer 重新计算它现在要负载消费哪个队列</span></span>
+<span class="line"><span style="color:#F97583">                 boolean</span><span style="color:#E1E4E8"> changed </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">updateProcessQueueTableInRebalance</span><span style="color:#E1E4E8">(topic, allocateResultSet, isOrder);</span></span>
+<span class="line"><span style="color:#F97583">                 if</span><span style="color:#E1E4E8"> (changed) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                     log.</span><span style="color:#B392F0">info</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#9ECBFF">                         "rebalanced result changed. allocateMessageQueueStrategyName={}, group={}, topic={}, clientId={}, mqAllSize={}, cidAllSize={}, rebalanceResultSize={}, rebalanceResultSet={}"</span><span style="color:#E1E4E8">,</span></span>
+<span class="line"><span style="color:#E1E4E8">                         strategy.</span><span style="color:#B392F0">getName</span><span style="color:#E1E4E8">(), consumerGroup, topic, </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.mQClientFactory.</span><span style="color:#B392F0">getClientId</span><span style="color:#E1E4E8">(), mqSet.</span><span style="color:#B392F0">size</span><span style="color:#E1E4E8">(), cidAll.</span><span style="color:#B392F0">size</span><span style="color:#E1E4E8">(),</span></span>
+<span class="line"><span style="color:#E1E4E8">                         allocateResultSet.</span><span style="color:#B392F0">size</span><span style="color:#E1E4E8">(), allocateResultSet);</span></span>
+<span class="line"><span style="color:#79B8FF">                     this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">messageQueueChanged</span><span style="color:#E1E4E8">(topic, mqSet, allocateResultSet);</span></span>
+<span class="line"><span style="color:#E1E4E8">                 }</span></span>
+<span class="line"><span style="color:#E1E4E8">             }</span></span>
+<span class="line"><span style="color:#F97583">             break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">         }</span></span>
+<span class="line"><span style="color:#F97583">         default:</span></span>
+<span class="line"><span style="color:#F97583">             break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">     }</span></span>
+<span class="line"><span style="color:#E1E4E8"> }</span></span></code></pre>
+<p>可以看到广播模式就是直接执行 <code>updateProcessQueueTableInRebalance</code>，集群模式则是先执行 rebalance，然后再执行 <code>updateProcessQueueTableInRebalance</code>。 说白了广播模式不存在负载均衡这个概念。</p>
+<ul>
+<li>
+<p>AllocateMessageQueueStrategy 负载均衡策略</p>
+<p>目前一共六种负载均衡策略，默认的是 <code>AllocateMessageQueueAveragely</code>，这里就不罗列了，有兴趣可以自己去看。顺便自行探索为什么文档和最佳实践都建议消费者数量要比队列数量少。</p>
+</li>
+<li>
+<p>总结</p>
+<p>可以看出，rebalance 是一个集群模式下的，基于队列和消费者数量的负载均衡。
+它把队列和消费者进行了一对一映射，然后每个消费者按 pullMsg —> 提交消费位点 —> 持久化消费位点的流程处理消息，pullMsg 时不提交消费状态。 为了避免消息被多个消费者重复消费，每个队列仅被一个消费者消费。</p>
+<p>并且要注意，由于 rebalance 是单独一个线程每 20s 进行一次分配，当队列数、消费者数发生变化时，重复消费是有可能发生的。</p>
+<p>注意这里都是 4.x 版本，5.x 版本负载均衡这块有重构，而且提供了消息粒度的负载均衡。</p>
+</li>
+</ul>
+<h3 id="消息确认">消息确认</h3>
+<p>无论是消费成功还是失败，亦或者其他情况，consumer 都会有“消费结果”，根据消费结果状态的不同，consumer 会进行不一样的处理（见 <code>consumer.processConsumeResult()</code>），比如 <code>RECONSUME_LATER</code> 就会把消息发回 broker 从而延迟消费。这个流程叫消息确认，或 SendMsgBack，或 ack 消息。</p>
+<p>这部分代码就不展开分析了，本质就是 netty client 给 netty server 发请求，具体来说就是 <code>MQClientAPIImpl::consumerSendMessageBack</code> 方法，请求码为 <code>RequestCode.CONSUMER_SEND_MSG_BACK</code>，然后按照 rocketmq 自定义的请求协议封装好 requestHeader、body，encode，发送请求。 然后发送请求依然是有同步异步两种方式，不再赘述。</p>
+<p>细节部分如果有兴趣，一方面你可以去查书 (《RocketMQ 技术内幕》)，另一方面你可以去看内部协议的实现，个人建议两种方式结合，毕竟缺乏注释和细节文档的代码有个参考书还是好的。</p>
+<h2 id="总结">总结</h2>
+<p>消息消费就到这里结束啦，已经太长了，又不是写书。没有特意讲解 pull 模式和并发消费的流程，不过大同小异。比如 Pull 模式的 consumer 实现，哪怕你不去看代码现在也应该能推测出来，它跟 <code>DefaultMQPushConsumer</code> 的区别就是它是自己主动去拉取消息，换句话说它不需要 <code>PullMessageService</code>，其他几乎都一样。<code>ConsumeMessageConcurrentlyService</code> 也是同理，它不需要保证顺序，所以直接消费就可以了，不需要像顺序消费一样从 consumingMsgOrderlyTreeMap 里一个个取，一个个提交。</p>
+<p>接下来我们会回到 rocketmq-store，来看看 RocketMQ 的高可用也就是 HA 的实现。</p></div><footer class="article-foot"><nav class="pager" aria-label="上一篇 / 下一篇"><a href="/docs/message-queue/rocketmq/store/"><span class="pager__label">上一篇</span><span class="pager__title">RocketMQ 源码分析-消息存储和持久化</span></a><a href="/docs/message-queue/rocketmq/ha/"><span class="pager__label">下一篇</span><span class="pager__title">RocketMQ 源码分析-高可用 HA</span></a></nav><p class="copyright">本文版权归 lament-z 所有，转载请注明出处。 · https://blog.lament-z.com</p></footer></article><nav class="toc" data-toc aria-label="文章目录"><p class="toc__label">目录</p><ol><li class="depth-2"><a href="#基础概念" data-toc-link="基础概念">基础概念</a></li><li class="depth-3"><a href="#消费模式" data-toc-link="消费模式">消费模式</a></li><li class="depth-3"><a href="#消费者-consumer" data-toc-link="消费者-consumer">消费者 Consumer</a></li><li class="depth-3"><a href="#消费组-consumergroup" data-toc-link="消费组-consumergroup">消费组 ConsumerGroup</a></li><li class="depth-3"><a href="#messagemode-消息模式" data-toc-link="messagemode-消息模式">MessageMode 消息模式</a></li><li class="depth-3"><a href="#集群模式-负载均衡" data-toc-link="集群模式-负载均衡">集群模式-负载均衡</a></li><li class="depth-3"><a href="#消费位点-consuming-point" data-toc-link="消费位点-consuming-point">消费位点 (consuming point)</a></li><li class="depth-3"><a href="#订阅关系--订阅关系一致" data-toc-link="订阅关系--订阅关系一致">订阅关系 &amp;&amp; 订阅关系一致</a></li><li class="depth-2"><a href="#源码分析" data-toc-link="源码分析">源码分析</a></li><li class="depth-3"><a href="#消费端的实现类" data-toc-link="消费端的实现类">消费端的实现类</a></li><li class="depth-3"><a href="#consumer-启动流程" data-toc-link="consumer-启动流程">Consumer 启动流程</a></li><li class="depth-3"><a href="#consumemessageservice" data-toc-link="consumemessageservice">ConsumeMessageService</a></li><li class="depth-3"><a href="#pullmessageservice" data-toc-link="pullmessageservice">PullMessageService</a></li><li class="depth-3"><a href="#负载均衡" data-toc-link="负载均衡">负载均衡</a></li><li class="depth-3"><a href="#消息确认" data-toc-link="消息确认">消息确认</a></li><li class="depth-2"><a href="#总结" data-toc-link="总结">总结</a></li></ol></nav><script type="module">var e=document.querySelector(`[data-toc]`),t=Array.from(document.querySelectorAll(`[data-toc-link]`));if(e&&t.length>0){let e=t.map(e=>document.getElementById(e.dataset.tocLink??``)).filter(e=>!!e),n=e=>{for(let n of t)n.classList.toggle(`is-active`,n.dataset.tocLink===e)},r=0,i=()=>{r=0;let t=e[0]?.id??``;for(let n of e)n.getBoundingClientRect().top<=200&&(t=n.id);n(t)},a=()=>{r||=window.requestAnimationFrame(i)};window.addEventListener(`scroll`,a,{passive:!0}),window.addEventListener(`resize`,a),i()}</script></div></div></main><footer class="site-footer"><div class="frame site-footer__inner"><div><p class="site-footer__mark">鲸鱼气球 · Whale Balloon</p><p class="site-footer__tagline">Cast a cold eye, on life, on death. Horseman, pass by.</p></div><nav class="site-footer__links" aria-label="页脚导航"><a href="/blog/">Blog</a><a href="/docs/">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><a href="https://lament-z.com" rel="me">Studio</a><a href="mailto:lament.wy@gmail.com">Email</a></nav><p class="site-footer__legal">© 2023–2026 lament<br>MIT · Built with Astro</p></div></footer><script type="module">var e=document.documentElement,t=document.querySelector(`[data-theme-toggle]`),n=()=>{if(!t)return;let n=e.dataset.theme===`dark`;t.setAttribute(`aria-pressed`,String(n)),t.setAttribute(`aria-label`,n?`切换到浅色模式`:`切换到深色模式`)};t?.addEventListener(`click`,()=>{let t=e.dataset.theme===`dark`?`light`:`dark`;e.dataset.theme=t;try{localStorage.setItem(`theme`,t)}catch{}n()}),n(),document.querySelectorAll(`.prose pre`).forEach(e=>{let t=document.createElement(`button`);t.type=`button`,t.className=`copy-code`,t.textContent=`copy`,t.addEventListener(`click`,async()=>{let n=e.querySelector(`code`)?.innerText??``;try{await navigator.clipboard.writeText(n),t.textContent=`copied`,window.setTimeout(()=>{t.textContent=`copy`},1600)}catch{t.textContent=`failed`}}),e.appendChild(t)});</script></body></html>

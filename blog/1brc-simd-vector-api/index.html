@@ -1,0 +1,194 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>1BRC 挑战 - SIMD &amp; Vector API · 鲸鱼气球</title><meta name="description" content="介绍 SIMD 与 Java Vector API，并把它用进 1BRC 的解析。"><link rel="canonical" href="https://blog.lament-z.com/blog/1brc-simd-vector-api/"><link rel="icon" href="/favicon.ico" sizes="any"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="sitemap" href="/sitemap-index.xml"><meta name="theme-color" content="#f4f6f6" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0a141a" media="(prefers-color-scheme: dark)"><meta property="og:site_name" content="鲸鱼气球"><meta property="og:type" content="article"><meta property="og:title" content="1BRC 挑战 - SIMD &amp; Vector API · 鲸鱼气球"><meta property="og:description" content="介绍 SIMD 与 Java Vector API，并把它用进 1BRC 的解析。"><meta property="og:url" content="https://blog.lament-z.com/blog/1brc-simd-vector-api/"><meta property="og:image" content="https://blog.lament-z.com/whale-balloon.jpg"><meta name="twitter:card" content="summary_large_image"><script>
+      (() => {
+        try {
+          const saved = localStorage.getItem("theme");
+          const preferred = window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light";
+          document.documentElement.dataset.theme = saved || preferred;
+        } catch {
+          document.documentElement.dataset.theme = "light";
+        }
+      })();
+    </script><script async src="https://www.googletagmanager.com/gtag/js?id=G-B47LPLXBQP"></script><script>(function(){const id = "G-B47LPLXBQP";
+
+            window.dataLayer = window.dataLayer || [];
+            function gtag() {
+              window.dataLayer.push(arguments);
+            }
+            gtag("js", new Date());
+            gtag("config", id);
+          })();</script><link rel="stylesheet" href="/_astro/Base.F3P7aTkZ.css"></head><body><a class="skip-link" href="#main">跳到正文</a><header class="site-header"><div class="frame site-header__inner"><a class="brand" href="/" aria-label="鲸鱼气球 首页"><span class="brand__mark">鲸鱼气球</span><span class="brand__latin">Whale Balloon</span></a><nav class="site-nav" aria-label="主导航"><a href="/blog/" aria-current="true">Blog</a><a href="/docs/">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="切换深色模式"><svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"></path></svg><svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg></button></nav></div></header><main id="main" class="main"><div class="frame"><div class="article-shell"><article class="article-main"><header class="article-head"><nav class="breadcrumb" aria-label="面包屑"><a href="/">首页</a><span aria-hidden="true">/</span><a href="/blog/">Blog</a><span aria-hidden="true">/</span><span aria-current="page">1BRC 挑战 - SIMD &amp; Vector API</span></nav><h1>1BRC 挑战 - SIMD &amp; Vector API</h1><p class="article-meta"><span>随笔</span><span class="dot">lament-z</span><span class="dot">14 分钟</span></p></header><div class="article-body prose"><p>简单介绍一下 SIMD 和 vector API。</p>
+<h2 id="vector-api">Vector API</h2>
+<blockquote>
+<p>本文提到的 Vector 不是那个存在已久的线程安全的数组类 <code>Vector</code>，更不是它的 API。</p>
+</blockquote>
+<h3 id="概念">概念</h3>
+<ul>
+<li>
+<p>标量 Scalar、向量 Vector</p>
+<blockquote>
+<p>向量、矢量在编程方面的文章/书籍中基本是一个意思，只不过在某些要求比较严格的中文翻译里面，物理等一些领域内译为矢量，数学上译为向量。</p>
+</blockquote>
+<p>这里我们对硬件相关内容进行极度抽象，不然光硬件方面的内容都不知道要写多久。</p>
+<p>假设一个处理器(比如 cpu )有多个<strong>处理单元</strong>，而每个处理单元一次<strong>操作</strong>只能处理一个值，这个值就是标量，这里的<strong>操作</strong>可以是一元运算（对单个值进行计算）比如 <code>i++</code>，或者二元运算（对两个值进行计算）<code>1+1</code>。 三元运算（<code> (i > 0) ? true : false;</code>）不在本文讨论范围内。</p>
+<p><em>处理单元</em>执行不同的操作需要一定的时间，为了方便衡量时间，这里用<em>周期</em>来作为计量单位。</p>
+</li>
+<li>
+<p>SIMD</p>
+<p><a href="https://en.wikipedia.org/wiki/Single_instruction,_multiple_data">Single instruction, multiple data</a> 的缩写。</p>
+<p>SIMD 需要硬件支持，不过硬件细节我们这里不去说明，你姑且认为现代硬件基本上都支持但细节不同就可以了。</p>
+<p>标量计算你可以简单的认为是<em>处理单元</em>从内存中加载标量数据，而 SIMD 则是在<em>操作</em>之前就提前把<em>一堆数据</em>从内存加载到寄存器中，这里的一堆数据就是<em>向量数据</em>，多个<em>处理单元</em>在相同的<em>周期</em>内同时对<em>向量数据</em>进行<em>相同操作</em>。</p>
+<p>因为它有提前加载向量数据的要求，并且是从内存中取，所以后面你会看到，向量数据经常跟数组脱不开关系。</p>
+<p>因此 SIMD 这种运算方式天然具有<strong>并行性</strong>，注意与并发进行区分，某种程度上讲这种并行性其实是不利于并发的，因为周期内这些处理单元都在忙相同的事情。</p>
+</li>
+</ul>
+<h3 id="vector-api-的基础概念">Vector API 的基础概念</h3>
+<p>Java 中定义向量的顶级类是 <code>abstract class Vector&#x3C;E></code>，它是所有向量子类的父类，并且是封闭在它所在的包中，这个类的类注释写的特别详细，也特别长，如果你想详细了解可以直接去看注释，会比本篇所介绍的内容详细的多。</p>
+<p>它的 E 代表的是 byte、short、int、long、float、double 对应的装箱类型。</p>
+<p>向量类的集成关系也很简单，以 512 位的 byte 向量为例：</p>
+<p><code>Byte512Vector -> ByteVector -> AbstractVector&#x3C;Byte> ->  Vector&#x3C;Byte></code></p>
+<p>最常用的就是对应六种类型的向量类（如 <code>ByteVector</code> ），他们的子类就是不同位数的实现，他们的父类（<code>AbstractVector&#x3C;Byte></code> 和 <code>Vector&#x3C;Byte></code>）则是封装在包内不允许用户访问。</p>
+<p><code>Vector API</code> 中为了定义向量，引入了三个概念，简单的说就是 Shape、Specie、Lane，我就随便翻译一下，Shape 形状，Species 种类，Lane 车道。</p>
+<p>这三个概念的简化理解如下：</p>
+<p>Shape 可以简单的认为就是向量的位数，这个位数通常跟平台相关。<br>
+Species = Shape + E。<br>
+Lane 就是用来装载 E 的，结合 SIMD 的概念我们就可以知道，Lane 的宽度就是 E 的 bit-size，Lane 的数量就是 Shape / Lane的宽度。</p>
+<p>以 <code>Byte64Vector</code> 为例，E 是 Byte，Shape 是 64，Species 是 Shape+E，也就是 Byte64，一个 Lane 里装载一个 Byte，Java 中 Byte 占 8 位，所以 Lane 的数量为 64/8 = 8。</p>
+<p>一个向量的车道数量就是它的 <code>VLENGTH</code> 属性，换句话说就是向量的长度就是它拥有多少个车道。</p>
+<h3 id="使用-vector-api-进行向量计算">使用 <code>Vector API</code> 进行向量计算</h3>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span>有了上述概念，接下来我们通过一系列简单的 demo/test 来熟悉一下如何使用 ``Vector API`` 进行向量计算。   </span></span></code></pre>
+<ul>
+<li>
+<p>SIMDBenchmark</p>
+<p>这个测试非常简单，就是两个数组相加。</p>
+<p>标量计算：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#E1E4E8">@</span><span style="color:#F97583">Benchmark</span></span>
+<span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> int</span><span style="color:#E1E4E8">[] </span><span style="color:#B392F0">add_Scalar</span><span style="color:#E1E4E8">(){</span></span>
+<span class="line"><span style="color:#F97583">	for</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">int</span><span style="color:#E1E4E8"> i </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> 0</span><span style="color:#E1E4E8">; i </span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8"> SIZE; i</span><span style="color:#F97583">++</span><span style="color:#E1E4E8">){</span></span>
+<span class="line"><span style="color:#E1E4E8">		result[i] </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> a[i] </span><span style="color:#F97583">+</span><span style="color:#E1E4E8"> b[i];</span></span>
+<span class="line"><span style="color:#E1E4E8">	}</span></span>
+<span class="line"><span style="color:#F97583">	return</span><span style="color:#E1E4E8"> result;</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<p>向量计算：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#E1E4E8">@</span><span style="color:#F97583">Benchmark</span></span>
+<span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> int</span><span style="color:#E1E4E8">[] </span><span style="color:#B392F0">add_Vector</span><span style="color:#E1E4E8">(){</span></span>
+<span class="line"><span style="color:#F97583">	return</span><span style="color:#E1E4E8"> aVector.</span><span style="color:#B392F0">add</span><span style="color:#E1E4E8">(bVector).</span><span style="color:#B392F0">toArray</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<p>测试结果如下：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span>Benchmark                 Mode  Cnt  Score   Error  Units</span></span>
+<span class="line"><span>SIMDBenchmark.add_Scalar  avgt   20  7.575 ± 0.149  ns/op</span></span>
+<span class="line"><span>SIMDBenchmark.add_Vector  avgt   20  6.397 ± 0.087  ns/op</span></span></code></pre>
+<p>测试中使用的数组大小均为 8，运行很快，所以单位换成了纳秒，可以看到哪怕是如此小的循环向量计算依然占优。</p>
+</li>
+<li>
+<p>创建向量</p>
+<p>来看一下创建向量这部分代码：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span>  IntVector aVector;</span></span>
+<span class="line"><span>  // ...</span></span>
+<span class="line"><span>  aVector = IntVector.fromArray(Int_Vector_Species, a, 0);</span></span></code></pre>
+<p><code>fromArray</code>方法就是根据给出的数组生成向量，它接收三个参数，向量的 Species，a 就是用来生成向量的数组，0 就是从数组 a 的哪个位置开始读数据。</p>
+<p>后面俩参数没啥可说的，主要就是如何确定向量的 Species。Species = Shape + E，E 在这里就是 Integer，Shape 的值则与平台相关。</p>
+<p>假设我们不知道如何计算/获取 Shape 的值，这时只要用 Vector API 提供的 <code>SPECIES_PREFERRED</code> 即可。我在这个测试里使用的就是这种方式：<code>VectorSpecies&#x3C;Integer> Int_Vector_Species = IntVector.SPECIES_PREFERRED;</code>，在我机器上这个值实际上就是 SPECIES_256。</p>
+<p>明白这三个参数后我们再来看 <code>IntVector.fromArray(Int_Vector_Species, a, 0)</code> 这行代码，它其实就是从 <code>int[] a</code> 的 <code>a[0]</code> 开始读取数据并装入向量，而该向量的 Species 是 SPECIES_256，也就是 256(bits) / 32 （int 的 bit-size），所以这个向量最多只能装载 8 个 int 数据，其实就是把 <code>a[0]</code> 到 <code>a[7]</code> 按装入车道，一共八个车道(<code>VLENGTH</code>为 8)。</p>
+<p><code>aVector.add(bVector)</code> 就是两个向量的八个 Lane 同时相加，它的返回值依然是一个 SPECIES_256 的 <code>IntVector</code>，这也是为什么 SIMDBenchmark 中我设置数组 size = 8 的原因，如果数组 SIZE 超过8，那多出来的数据即放不进向量中也不会参与计算。</p>
+<p>问题自然就来了，SIZE 超过 8 怎么办，或者 SIZE 不是 <code>Vector.VLENGTH</code> 的整数倍怎么办？ 来看下面的例子。</p>
+</li>
+<li>
+<p>VectorMaskDemo</p>
+<p>这个问题肯定很简单，如果是 <code>Vector.VLENGTH</code> 的整数倍用循环就好了，如果不是，那么将整数倍的部分循环，多出来的余数部分单独进行尾处理即可，不想单独进行尾处理则可以使用 <code>VectorMask</code>。</p>
+<p>这个测试并非 Benchmark，就是一个简单的演示 Demo，不想切回另外一个项目了所以依然放在了 <code>./1brc-Benchmark</code> 中。 这个 demo 依然是两个数组相加，提供了以下四个方法</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#B392F0">  add_multiple</span><span style="color:#E1E4E8">();  </span></span>
+<span class="line"><span style="color:#B392F0">	add_use_mask</span><span style="color:#E1E4E8">();  </span></span>
+<span class="line"><span style="color:#B392F0">	add_no_mask</span><span style="color:#E1E4E8">();  </span></span>
+<span class="line"><span style="color:#B392F0">  add_mask_and_tail</span><span style="color:#E1E4E8">();</span></span></code></pre>
+<p><code>add_multiple</code> 就是倍数版，循环边界既可以使用 <code>IntSpecies.loopBound(a_multi_vlength.length)</code> 也可以使用 <code>a_multi_vlength.length</code>，步长则是<code>IntSpecies.length()</code>，也就是 Vector 的 <code>VLENGTH</code>。</p>
+<p><code>add_use_mask</code> 则是非倍数版，循环边界直接使用 <code>a.length</code>，步长同上，有 mask 的辅助因此不需要单独进行尾部处理。</p>
+<p><code>add_no_mask</code> 也是非倍数版，但不使用 mask，循环边界使用 <code>IntSpecies.loopBound(a.length)</code>，步长同上，尾部数据需要单独处理。</p>
+<p><code>add_mask_and_tail()</code> 是最常见的通用方案，mask + loopBound 作为边界 + 尾部处理版本。</p>
+<p>Demo 中数组的元素都是随机的生成的，结果肯定每次不一样，输出结果大致如下：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span>--- VLength 倍数版 ---</span></span>
+<span class="line"><span>array size : 16</span></span>
+<span class="line"><span>222 251 217 232 146 218 200 203 210 162 128 205 182 172 229 222</span></span>
+<span class="line"><span>--- use mask ---</span></span>
+<span class="line"><span>array size : 17</span></span>
+<span class="line"><span>295 129 132 250 139 239 240 215 200 127 142 208 246 199 235 214 187</span></span>
+<span class="line"><span>--- no mask ---</span></span>
+<span class="line"><span>array size : 17</span></span>
+<span class="line"><span>295 129 132 250 139 239 240 215 200 127 142 208 246 199 235 214 187</span></span>
+<span class="line"><span>--- mask and tail ---</span></span>
+<span class="line"><span>array size : 17</span></span>
+<span class="line"><span>295 129 132 250 139 239 240 215 200 127 142 208 246 199 235 214 187</span></span></code></pre>
+<p>只考虑计算结果的正确性的话，中间两种方式任选其一即可，那为什么还有一个通用版，原因看后面。</p>
+<p>至此，向量运算入门教程就算完成了。当然向量运算肯定不仅仅是加法，其他的运算方式，或者说应用场景自行探索就好了。</p>
+</li>
+</ul>
+<h3 id="java-中那些你可能天天在用但并没有意识到的向量计算">Java 中那些你可能天天在用但并没有意识到的向量计算</h3>
+<p>可能对于很多人来说 SIMD 和 vector API 可能非常陌生（如果你是处理视频、音频、以及目前最火的 AI 这些当我没说），但其实你可能很早就使用或者体验过向量计算带来的性能提升，比如阅读 <code>Arrays#equals</code> 的源代码你会发现其中用到的 <code>ArraysSupport#vectorizedMismatch</code> 就是利用向量计算来比较两个数组的内容。</p>
+<p><code>Arrays#equals</code> 是否使用向量计算取决于数组长度，以 byte[] 数组为例，8 bytes 以下采用标量计算，大于等于 8 bytes 则会使用向量计算。与此同时，<code>Arrays#equals</code> 拥有 <code>@IntrinsicCandidate</code> 注解，这就意味着当这段代码运行在 HotSpot 虚拟机上时就<strong>有可能</strong>会替换为内部手写的汇编代码（or hand-written compiler IR），这意味着在 JVM 内部它甚至可能会直接调用对应的矢量指令。</p>
+<p>还有一种比较隐蔽的方式那就是 Auto-vectorization，这个功能是由 HotSpot 虚拟机中 C2 JIT-compiler 实现的，作用方式与大部分 Java 开发人员更加熟悉的 inline 类似，简单的说它也是运行多次后才会决定是否对代码进行 Auto-vectorization 处理，也就是把标量计算的代码自动转换为向量计算，这玩意也是有开关的并且默认开启，<code>XX:+UseSuperWord</code>。</p>
+<p>Auto-vectorization 基于 SuperWord 算法，该算法的论文见 Reference 2。 HotSpot 就是实现了这个算法，不过它只作用于<strong>循环内部</strong>，或者说 loop body，并且不会立刻转换，而是先运行几次循环展开(loop unrolling，见 JMH 入门，还没来得及发 -,-)，之后才决定是否转换。 关于它的具体细节和机制就不展开了，太长，感兴趣的话可以去阅读 Reference 中的博客文章：《SuperWord-Introduction》。</p>
+<ul>
+<li>
+<p>SuperWordDemo</p>
+<p>VM Options: <code>-XX:CompileCommand=print,*SuperWordDemo.doubleIt -XX:CompileCommand=compileonly,*SuperWordDemo.doubleIt</code>。</p>
+<p>需要提前设置 hsdis 插件（hsdis 的介绍也还没发 -，-），简单的说 hsdis 是 jdk 自带的一个插件/工具，由于法律问题他们不能提供分发，所以这个东西理论上讲你需要自己去编译（中文搜一下还是有不少下载链接的），你可以去 github 上找到 jdk 的仓库，hsdis 就在 <code>src/utils/hsdis</code>路径，你可以先 checkout 到你想要的 jdk 的版本，然后去该目录下编译一个对应操作系统+架构的版本，编译成功后放到指定路径下。</p>
+<p>以我的机器 macOS + intel 架构为例，我编译出的文件就是 hsdis-amd64.dylib，不同操作系统编译出的文件名和文件后缀都不一样，下载的话注意区分，然后存放路径为：<code>{JAVAHOME}/lib/server/</code>，你放在 <code>{JAVAHOME}/lib/</code> 中也是可以的，它查询顺序是先去查前者，然后查后者。</p>
+<p>这里我提供了一个简单的 Demo（与 SuperWord-Introduction 中给出的 Test.java 基本一样）来观察普通的标量代码是否被 Auto-vectorization 自动向量化。与 《SuperWord-Introduction》 中不同，我们这里直接用正常 JVM 观察不了那么细，它用的参数正常 JVM 并不支持。我们这里是通过观察指定方法是否被编译为 SIMD 指令来进行判断。</p>
+<p>如果你能看到如下类似指令，说明自动向量化被应用了：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span>// ...</span></span>
+<span class="line"><span>0x000000011bbf8cb2:   vmovdqu 0x10(%rbx,%rbp,4),%ymm0</span></span>
+<span class="line"><span>0x000000011bbf8cb8:   movslq %ebp,%r10</span></span>
+<span class="line"><span>0x000000011bbf8cbb:   vpslld $0x1,%ymm0,%ymm0</span></span>
+<span class="line"><span>0x000000011bbf8cc0:   vmovdqu %ymm0,0x10(%rbx,%rbp,4)</span></span>
+<span class="line"><span>0x000000011bbf8cc6:   vmovdqu 0x30(%rbx,%r10,4),%ymm0</span></span>
+<span class="line"><span>0x000000011bbf8ccd:   vpslld $0x1,%ymm0,%ymm0</span></span>
+<span class="line"><span>0x000000011bbf8cd2:   vmovdqu %ymm0,0x30(%rbx,%r10,4)</span></span>
+<span class="line"><span>// ...  </span></span>
+<span class="line"><span>0x000000011bbf8d5c:   vzeroupper</span></span>
+<span class="line"><span>// ...  </span></span></code></pre>
+<p>不同机器上的指令是有可能不同的，不过你可以看有没有 v 开头的指令，这些基本都是 SIMD 指令，比如 vmovdqu 就是 x86 SIMD 指令，它用于在向量寄存器之间/寄存器-内存之间移动数据，可以看作是 SIMD 版的 mov。</p>
+<p>vpslld 也是 x86 SIMD 指令之一，含义是对向量寄存器中的整数元素进行左移动，<code>vpslld $0x1,%ymm0,%ymm0</code> 知道含义之后哪怕你看不懂这个代码，也可以猜到这一步的意思就是向量寄存器中的数据左移一位，然后将结果保存回该寄存器中，也就是 <code>intArray[i] = intArray[i] * 2;</code>。</p>
+<p>vzeroupper 同样是一个 x86 SIMD 指令，用来清除向量寄存器中的数据，可以避免数据泄露、保证数据隔离等等。</p>
+<p>还可以通过 <code>-XX:-UseSuperWord</code> 关闭自动向量化进行对比。</p>
+</li>
+</ul>
+<h3 id="benchmarksimdv2benchmark">Benchmark：SIMDV2Benchmark</h3>
+<p>虽然 Vector API 大大简化了向量计算的编写难度，但是依然很容易出现不符合预期的结果。</p>
+<p>以<code>SIMDV2Benchmark</code> 为例，依然是使用 jmh，通过 <code>jvmArgs</code> 禁用掉 <code>SuperWord</code>，然后为相同的业务逻辑分别提供标量计算方法和向量计算方法，使用循环来放大结果，并配合 <code>sink</code> 方法来保证循环安全。</p>
+<p>当 <code>SIZE = (2 &#x3C;&#x3C; 14) | LoopBound = 10_000</code> 时，本机测试结果如下：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span>Benchmark                         Mode  Cnt    Score   Error  Units</span></span>
+<span class="line"><span>SIMDV2Benchmark.double_it_Scalar  avgt    5  123.909 ± 1.168  ms/op</span></span>
+<span class="line"><span>SIMDV2Benchmark.double_it_Vector  avgt    5   49.284 ± 0.889  ms/op</span></span></code></pre>
+<p>结果看起来符合预期，但是此时我们不修改代码，只调整 SIZE 就可能得到相反的测试结果。</p>
+<p>这里我们把 SIZE 调大 1，<code>SIZE = (2 &#x3C;&#x3C; 14) + 1</code>，本机测试会出现向量比标量慢的情况：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span>Benchmark                         Mode  Cnt    Score    Error  Units</span></span>
+<span class="line"><span>SIMDV2Benchmark.double_it_Scalar  avgt    5  119.896 ± 37.094  ms/op</span></span>
+<span class="line"><span>SIMDV2Benchmark.double_it_Vector  avgt    5  133.562 ± 12.594  ms/op</span></span></code></pre>
+<p>观察一下原因也很简单，后者的数据非对其，虽然 mask 可以省掉尾部处理的代码，但从测试结果看性能损失可有点大。</p>
+<p>加入两种带尾部处理的版本后的测试结果如下：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span>Benchmark                                      Mode  Cnt    Score    Error  Units</span></span>
+<span class="line"><span>SIMDV2Benchmark.double_it_Scalar               avgt    5  127.614 ±  2.093  ms/op</span></span>
+<span class="line"><span>SIMDV2Benchmark.double_it_Vector               avgt    5  133.873 ± 18.476  ms/op</span></span>
+<span class="line"><span>SIMDV2Benchmark.double_it_Vector_Tail          avgt    5   47.149 ±  1.386  ms/op</span></span>
+<span class="line"><span>SIMDV2Benchmark.double_it_Vector_no_mask_tail  avgt    5   43.347 ±  4.271  ms/op</span></span></code></pre>
+<p>其中 <code>SIMDV2Benchmark.double_it_Vector_Tail</code> 就是通用版本，它后面那个是不使用 mask 的尾处理版本。</p>
+<p>相信读者从这个简单的例子中也能感受到，即便是 Vector API 简化了向量运算代码的编写难度，还是很容易写错的。</p>
+<h2 id="references">References</h2>
+<ol>
+<li>
+<p><a href="https://cr.openjdk.org/~vlivanov/talks/2019_CodeOne_MTE_Vectors.pdf">Code vectorization in the JVM: Auto-vectorization, intrinsics, Vector API-某讲座的PPT</a></p>
+</li>
+<li>
+<p><a href="https://groups.csail.mit.edu/cag/slp/SLP-PLDI-2000.pdf">论文:Exploiting Superword Level Parallelism with Multimedia Instruction Sets</a></p>
+</li>
+<li>
+<p><a href="https://eme64.github.io/blog/2023/02/23/SuperWord-Introduction.html">Blog: SuperWord-Introduction</a></p>
+</li>
+<li>
+<p><a href="https://docs.oracle.com/en/java/javase/21/docs/specs/man/java.html">java command | java 21</a></p>
+</li>
+<li>
+<p><a href="https://chriswhocodes.com/hsdis/">hsdis-resource - incase u don’t want to build it</a></p>
+</li>
+</ol></div><footer class="article-foot"><nav class="pager" aria-label="上一篇 / 下一篇"><a href="/blog/1brc-IO/"><span class="pager__label">上一篇</span><span class="pager__title">1BRC 挑战 - IO</span></a><a href="/blog/brew-break-mysql/"><span class="pager__label">下一篇</span><span class="pager__title">Homebrew: brew upgrade broke mysql</span></a></nav><p class="copyright">本文版权归 lament-z 所有，转载请注明出处。 · https://blog.lament-z.com</p></footer></article><nav class="toc" data-toc aria-label="文章目录"><p class="toc__label">目录</p><ol><li class="depth-2"><a href="#vector-api" data-toc-link="vector-api">Vector API</a></li><li class="depth-3"><a href="#概念" data-toc-link="概念">概念</a></li><li class="depth-3"><a href="#vector-api-的基础概念" data-toc-link="vector-api-的基础概念">Vector API 的基础概念</a></li><li class="depth-3"><a href="#使用-vector-api-进行向量计算" data-toc-link="使用-vector-api-进行向量计算">使用 Vector API 进行向量计算</a></li><li class="depth-3"><a href="#java-中那些你可能天天在用但并没有意识到的向量计算" data-toc-link="java-中那些你可能天天在用但并没有意识到的向量计算">Java 中那些你可能天天在用但并没有意识到的向量计算</a></li><li class="depth-3"><a href="#benchmarksimdv2benchmark" data-toc-link="benchmarksimdv2benchmark">Benchmark：SIMDV2Benchmark</a></li><li class="depth-2"><a href="#references" data-toc-link="references">References</a></li></ol></nav><script type="module">var e=document.querySelector(`[data-toc]`),t=Array.from(document.querySelectorAll(`[data-toc-link]`));if(e&&t.length>0){let e=t.map(e=>document.getElementById(e.dataset.tocLink??``)).filter(e=>!!e),n=e=>{for(let n of t)n.classList.toggle(`is-active`,n.dataset.tocLink===e)},r=0,i=()=>{r=0;let t=e[0]?.id??``;for(let n of e)n.getBoundingClientRect().top<=200&&(t=n.id);n(t)},a=()=>{r||=window.requestAnimationFrame(i)};window.addEventListener(`scroll`,a,{passive:!0}),window.addEventListener(`resize`,a),i()}</script></div></div></main><footer class="site-footer"><div class="frame site-footer__inner"><div><p class="site-footer__mark">鲸鱼气球 · Whale Balloon</p><p class="site-footer__tagline">Cast a cold eye, on life, on death. Horseman, pass by.</p></div><nav class="site-footer__links" aria-label="页脚导航"><a href="/blog/">Blog</a><a href="/docs/">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><a href="https://lament-z.com" rel="me">Studio</a><a href="mailto:lament.wy@gmail.com">Email</a></nav><p class="site-footer__legal">© 2023–2026 lament<br>MIT · Built with Astro</p></div></footer><script type="module">var e=document.documentElement,t=document.querySelector(`[data-theme-toggle]`),n=()=>{if(!t)return;let n=e.dataset.theme===`dark`;t.setAttribute(`aria-pressed`,String(n)),t.setAttribute(`aria-label`,n?`切换到浅色模式`:`切换到深色模式`)};t?.addEventListener(`click`,()=>{let t=e.dataset.theme===`dark`?`light`:`dark`;e.dataset.theme=t;try{localStorage.setItem(`theme`,t)}catch{}n()}),n(),document.querySelectorAll(`.prose pre`).forEach(e=>{let t=document.createElement(`button`);t.type=`button`,t.className=`copy-code`,t.textContent=`copy`,t.addEventListener(`click`,async()=>{let n=e.querySelector(`code`)?.innerText??``;try{await navigator.clipboard.writeText(n),t.textContent=`copied`,window.setTimeout(()=>{t.textContent=`copy`},1600)}catch{t.textContent=`failed`}}),e.appendChild(t)});</script></body></html>

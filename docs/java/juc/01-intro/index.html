@@ -1,0 +1,85 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>java.util.concurrent 简介 · 鲸鱼气球</title><meta name="description" content="Cast a cold eye, on life, on death. Horseman, pass by. —— 鲸鱼气球的随笔与技术归档。"><link rel="canonical" href="https://blog.lament-z.com/docs/java/juc/01-intro/"><link rel="icon" href="/favicon.ico" sizes="any"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="sitemap" href="/sitemap-index.xml"><meta name="theme-color" content="#f4f6f6" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0a141a" media="(prefers-color-scheme: dark)"><meta property="og:site_name" content="鲸鱼气球"><meta property="og:type" content="article"><meta property="og:title" content="java.util.concurrent 简介 · 鲸鱼气球"><meta property="og:description" content="Cast a cold eye, on life, on death. Horseman, pass by. —— 鲸鱼气球的随笔与技术归档。"><meta property="og:url" content="https://blog.lament-z.com/docs/java/juc/01-intro/"><meta property="og:image" content="https://blog.lament-z.com/whale-balloon.jpg"><meta name="twitter:card" content="summary_large_image"><script>
+      (() => {
+        try {
+          const saved = localStorage.getItem("theme");
+          const preferred = window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light";
+          document.documentElement.dataset.theme = saved || preferred;
+        } catch {
+          document.documentElement.dataset.theme = "light";
+        }
+      })();
+    </script><script async src="https://www.googletagmanager.com/gtag/js?id=G-B47LPLXBQP"></script><script>(function(){const id = "G-B47LPLXBQP";
+
+            window.dataLayer = window.dataLayer || [];
+            function gtag() {
+              window.dataLayer.push(arguments);
+            }
+            gtag("js", new Date());
+            gtag("config", id);
+          })();</script><link rel="stylesheet" href="/_astro/Base.F3P7aTkZ.css"></head><body><a class="skip-link" href="#main">跳到正文</a><header class="site-header"><div class="frame site-header__inner"><a class="brand" href="/" aria-label="鲸鱼气球 首页"><span class="brand__mark">鲸鱼气球</span><span class="brand__latin">Whale Balloon</span></a><nav class="site-nav" aria-label="主导航"><a href="/blog/">Blog</a><a href="/docs/" aria-current="true">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="切换深色模式"><svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"></path></svg><svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg></button></nav></div></header><main id="main" class="main"><div class="frame"><div class="article-shell article-shell--with-nav"><nav class="article-nav" aria-label="本节目录"><p class="article-nav__label">本节目录</p><ul><li><a href="/docs/java/juc/01-intro/" aria-current="page">java.util.concurrent 简介</a></li></ul></nav><article class="article-main"><header class="article-head"><nav class="breadcrumb" aria-label="面包屑"><a href="/">首页</a><span aria-hidden="true">/</span><a href="/docs/">归档</a><span aria-hidden="true">/</span><a href="/docs/java/">Java</a><span aria-hidden="true">/</span><a href="/docs/java/juc/">JUC</a><span aria-hidden="true">/</span><span aria-current="page">java.util.concurrent 简介</span></nav><h1>java.util.concurrent 简介</h1><p class="article-meta"><span>归档 · JUC</span><span class="dot">lament-z</span><span class="dot">8 分钟</span></p></header><div class="article-body prose"><p>平时说 JUC ，通常默认为以下三个包的统称：
+<code>java.util.concurrent</code>，
+<code>java.util.concurrent.atomic</code>，
+<code>java.util.concurrent.locks</code>。</p>
+<p>大体可以分为以下几个部分：</p>
+<ul>
+<li>
+<p>locks
+包含 <em><strong>AQS</strong></em>, <em><strong>LockSupport</strong></em> ，以及基于 AQS 的锁实现：ReentrantLock,ReentrantReadWriteLock 等。</p>
+</li>
+<li>
+<p>原子类 atomic<br>
+一堆原子类组成的包，可以看作是工具包，主要用来支持对变量进行非阻塞的线程安全编程。</p>
+</li>
+<li>
+<p>同步辅助类</p>
+</li>
+</ul>
+<p>CountDownLatch（赛车），CyclicBarrier（厨房），Phaser（前面二者的加强版），Semaphore（信号量），Exchanger（这个是线程之间交换变量值的）</p>
+<ul>
+<li>线程执行和管理</li>
+</ul>
+<p>Future ：代表异步计算的返回结果。</p>
+<p>Executor, ExecutorService ：线程任务的执行，执行各种已提交的 Runnable 任务. （Note: 线程的设计把执行机制和执行内容分开，各种 Runnable,Callable 任务就是执行内容，而执行机制，也就是具体如何执行 task 交给 Executor）。</p>
+<p><em><strong>ThreadPoolExecutor</strong></em>： 线程池版Executor，它的基本逻辑是从线程池里获取线程，然后执行。</p>
+<p>Executers： 工具类，他是 Executor、ExecutorService、ScheduledExecutorService、ThreadFactory 和 Callable 类的工厂和工具方法的合集。</p>
+<ul>
+<li>并发集合
+ArrayBlockingQueue，ConcurrentHashMap，ConcurrentLinkedDeque，ConcurrentLinkedQueue，ConcurrentSkipListMap，ConcurrentSkipListSet</li>
+</ul>
+<p>CopyOnWriteArrayList CopyOnWriteArraySet</p>
+<p>LinkedBlockingDeque LinkedBlockingQueue
+LinkedTransferQueue</p>
+<p>PriorityBlockingQueue 等等</p>
+<h2 id="文档翻译">文档翻译</h2>
+<p>java.util.concurrent，简称JUC，是 Java 为并发编程提供的标准化可扩展的框架。</p>
+<p>主要组件包括以下部分：Executor、Queues、Timing、Synchronizers、concurrent Collections、Memory Consistency Properties。</p>
+<h3 id="memory-consistency-properties">Memory Consistency Properties</h3>
+<p>内存一致性属性，文档中这部分实际上就是介绍了一下 juc 包中如何实践 happen-before 原则和一些例子。
+比如“线程必须事先将元素放入并发集合类中”这个动作<strong>happen-before于</strong>“线程从并发集合类中访问/删除这个元素”。
+详见文档，如果还是对 happen-before 不理解，请重新阅读之前关于 happen-before 以及 偏序关系的介绍。</p>
+<h3 id="concurrent-collections">concurrent Collections</h3>
+<p>并发集合类，就是用于并发环境下的集合类，比如 <strong>ConcurrentHashMap</strong> 可以看成是同步版本的 <strong>HashMap</strong>，<strong>ConcurrentSkipListMap</strong> 同步版本的 <strong>TreeMap</strong>等等。</p>
+<p>包中的很多类都带有 concurrent 前缀，它的含义不仅仅是线程安全，还可以“并发”访问。</p>
+<p>比如我们可以通过<code>Collections.synchronizedMap(new HashMap())</code>来保证 hashMap 线程安全，但它不是 <strong>concurrent</strong> 的，因为这里 hashMap 只是通过排它锁，以阻塞同步的方式来保证了线程安全，本质上同一时间只有一个线程访问它并没有并发<strong>concurrent</strong>。
+而并发集合类，比如<strong>ConcurrentHashMap</strong>则是在特定情况下可以允许任意数量线程并发读取 or 可控数量线程并发写入，同时还保证线程安全。</p>
+<p>所以阅读这部分源码or文档时需要注意 <strong>synchronized</strong> 和 <strong>concurrent</strong> 的区别，<code>Collections.synchronizedMap(new HashMap())</code>是同步的（<strong>synchronized</strong>），<strong>ConcurrentHashMap</strong> 是并发的（<strong>concurrent</strong>）。</p>
+<h3 id="synchronizers">Synchronizers</h3>
+<p>主要是五个常见场景的同步器：Semaphore、CountDownLatch、CyclicBarrier、Phaser、Exchanger。</p>
+<h3 id="timing">Timing</h3>
+<p>主要就是 TimeUnit 类，提供了基于不同时间粒度的操作方法，比如 sleep wait join 啥的。同时附带了一堆时间转换的方法以及时间单位的定义。</p>
+<h3 id="queues">Queues</h3>
+<p>这部分提供了阻塞/非阻塞的各种线程安全队列。 详情看文档。</p>
+<h3 id="executor">Executor</h3>
+<p>Executor 是个非常简单的标准化接口，只有一个方法 <code>void execute(Runnable command);</code>，它可以用来定义线程池、异步IO、轻量级任务框架这类型的线程类子系统。</p>
+<p>一个特定/具体的 Executor 实现可以是正在创建 Thread，或者是一个正在执行中的 Executor ，或者是 一个线程调用 <code>execute()</code>方法（异步 or 顺序执行）。</p>
+<p>可以通过 JUC 包内的例子来理解上面的定义。</p>
+<p>以异步任务执行框架为例，ExecutorService (<code>interface ExecutorService extends Executor</code>)在 Executor 基础上进行扩展，通过提供线程状态方法、任务的提交关闭调用等方法，定义了一个异步任务执行框架。</p>
+<p>更进一步 ScheduledExecutorService 接口，它通过继承 ExecutorService 接口进一步扩展出了延迟任务和周期任务的执行。</p>
+<h5 id="具体实现">具体实现</h5>
+<blockquote>
+<p>Classes ThreadPoolExecutor and ScheduledThreadPoolExecutor provide tunable, flexible thread pools. The Executors class provides factory methods for the most common kinds and configurations of Executors, as well as a few utility methods for using them. Other utilities based on Executors include the concrete class FutureTask providing a common extensible implementation of Futures, and ExecutorCompletionService, that assists in coordinating the processing of groups of asynchronous tasks.</p>
+</blockquote>
+<h2 id="reference">reference</h2>
+<p><a href="https://docs.oracle.com/javase/8/docs/api/overview-summary.html">oracle java8 doc</a></p></div><footer class="article-foot"></footer></article><nav class="toc" data-toc aria-label="文章目录"><p class="toc__label">目录</p><ol><li class="depth-2"><a href="#文档翻译" data-toc-link="文档翻译">文档翻译</a></li><li class="depth-3"><a href="#memory-consistency-properties" data-toc-link="memory-consistency-properties">Memory Consistency Properties</a></li><li class="depth-3"><a href="#concurrent-collections" data-toc-link="concurrent-collections">concurrent Collections</a></li><li class="depth-3"><a href="#synchronizers" data-toc-link="synchronizers">Synchronizers</a></li><li class="depth-3"><a href="#timing" data-toc-link="timing">Timing</a></li><li class="depth-3"><a href="#queues" data-toc-link="queues">Queues</a></li><li class="depth-3"><a href="#executor" data-toc-link="executor">Executor</a></li><li class="depth-2"><a href="#reference" data-toc-link="reference">reference</a></li></ol></nav><script type="module">var e=document.querySelector(`[data-toc]`),t=Array.from(document.querySelectorAll(`[data-toc-link]`));if(e&&t.length>0){let e=t.map(e=>document.getElementById(e.dataset.tocLink??``)).filter(e=>!!e),n=e=>{for(let n of t)n.classList.toggle(`is-active`,n.dataset.tocLink===e)},r=0,i=()=>{r=0;let t=e[0]?.id??``;for(let n of e)n.getBoundingClientRect().top<=200&&(t=n.id);n(t)},a=()=>{r||=window.requestAnimationFrame(i)};window.addEventListener(`scroll`,a,{passive:!0}),window.addEventListener(`resize`,a),i()}</script></div></div></main><footer class="site-footer"><div class="frame site-footer__inner"><div><p class="site-footer__mark">鲸鱼气球 · Whale Balloon</p><p class="site-footer__tagline">Cast a cold eye, on life, on death. Horseman, pass by.</p></div><nav class="site-footer__links" aria-label="页脚导航"><a href="/blog/">Blog</a><a href="/docs/">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><a href="https://lament-z.com" rel="me">Studio</a><a href="mailto:lament.wy@gmail.com">Email</a></nav><p class="site-footer__legal">© 2023–2026 lament<br>MIT · Built with Astro</p></div></footer><script type="module">var e=document.documentElement,t=document.querySelector(`[data-theme-toggle]`),n=()=>{if(!t)return;let n=e.dataset.theme===`dark`;t.setAttribute(`aria-pressed`,String(n)),t.setAttribute(`aria-label`,n?`切换到浅色模式`:`切换到深色模式`)};t?.addEventListener(`click`,()=>{let t=e.dataset.theme===`dark`?`light`:`dark`;e.dataset.theme=t;try{localStorage.setItem(`theme`,t)}catch{}n()}),n(),document.querySelectorAll(`.prose pre`).forEach(e=>{let t=document.createElement(`button`);t.type=`button`,t.className=`copy-code`,t.textContent=`copy`,t.addEventListener(`click`,async()=>{let n=e.querySelector(`code`)?.innerText??``;try{await navigator.clipboard.writeText(n),t.textContent=`copied`,window.setTimeout(()=>{t.textContent=`copy`},1600)}catch{t.textContent=`failed`}}),e.appendChild(t)});</script></body></html>

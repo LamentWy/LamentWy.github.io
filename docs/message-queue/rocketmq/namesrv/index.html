@@ -1,0 +1,542 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>RocketMQ 源码分析-NameSrv · 鲸鱼气球</title><meta name="description" content="Cast a cold eye, on life, on death. Horseman, pass by. —— 鲸鱼气球的随笔与技术归档。"><link rel="canonical" href="https://blog.lament-z.com/docs/message-queue/rocketmq/namesrv/"><link rel="icon" href="/favicon.ico" sizes="any"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="sitemap" href="/sitemap-index.xml"><meta name="theme-color" content="#f4f6f6" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0a141a" media="(prefers-color-scheme: dark)"><meta property="og:site_name" content="鲸鱼气球"><meta property="og:type" content="article"><meta property="og:title" content="RocketMQ 源码分析-NameSrv · 鲸鱼气球"><meta property="og:description" content="Cast a cold eye, on life, on death. Horseman, pass by. —— 鲸鱼气球的随笔与技术归档。"><meta property="og:url" content="https://blog.lament-z.com/docs/message-queue/rocketmq/namesrv/"><meta property="og:image" content="https://blog.lament-z.com/whale-balloon.jpg"><meta name="twitter:card" content="summary_large_image"><script>
+      (() => {
+        try {
+          const saved = localStorage.getItem("theme");
+          const preferred = window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light";
+          document.documentElement.dataset.theme = saved || preferred;
+        } catch {
+          document.documentElement.dataset.theme = "light";
+        }
+      })();
+    </script><script async src="https://www.googletagmanager.com/gtag/js?id=G-B47LPLXBQP"></script><script>(function(){const id = "G-B47LPLXBQP";
+
+            window.dataLayer = window.dataLayer || [];
+            function gtag() {
+              window.dataLayer.push(arguments);
+            }
+            gtag("js", new Date());
+            gtag("config", id);
+          })();</script><link rel="stylesheet" href="/_astro/Base.F3P7aTkZ.css"></head><body><a class="skip-link" href="#main">跳到正文</a><header class="site-header"><div class="frame site-header__inner"><a class="brand" href="/" aria-label="鲸鱼气球 首页"><span class="brand__mark">鲸鱼气球</span><span class="brand__latin">Whale Balloon</span></a><nav class="site-nav" aria-label="主导航"><a href="/blog/">Blog</a><a href="/docs/" aria-current="true">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="切换深色模式"><svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"></path></svg><svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg></button></nav></div></header><main id="main" class="main"><div class="frame"><div class="article-shell article-shell--with-nav"><nav class="article-nav" aria-label="本节目录"><p class="article-nav__label">本节目录</p><ul><li><a href="/docs/message-queue/rocketmq/intro/">RocketMQ 源码分析-概述</a></li><li><a href="/docs/message-queue/rocketmq/send-msg/">RocketMQ 源码分析-发送消息</a></li><li><a href="/docs/message-queue/rocketmq/namesrv/" aria-current="page">RocketMQ 源码分析-NameSrv</a></li><li><a href="/docs/message-queue/rocketmq/broker/">RocketMQ 源码分析-Broker</a></li><li><a href="/docs/message-queue/rocketmq/store/">RocketMQ 源码分析-消息存储和持久化</a></li><li><a href="/docs/message-queue/rocketmq/consume-msg/">RocketMQ 源码分析-消费消息</a></li><li><a href="/docs/message-queue/rocketmq/ha/">RocketMQ 源码分析-高可用 HA</a></li></ul></nav><article class="article-main"><header class="article-head"><nav class="breadcrumb" aria-label="面包屑"><a href="/">首页</a><span aria-hidden="true">/</span><a href="/docs/">归档</a><span aria-hidden="true">/</span><a href="/docs/message-queue/">消息队列</a><span aria-hidden="true">/</span><a href="/docs/message-queue/rocketmq/">RocketMQ</a><span aria-hidden="true">/</span><span aria-current="page">RocketMQ 源码分析-NameSrv</span></nav><h1>RocketMQ 源码分析-NameSrv</h1><p class="article-meta"><span>归档 · RocketMQ</span><span class="dot">lament-z</span><span class="dot">11 分钟</span></p></header><div class="article-body prose"><aside class="admonition admonition-note">
+<p class="admonition-title">笔记</p>
+<p>NameSrv 比较简单，这是由它的设计决定的。
+本文会以自顶向下的方式来介绍 NameSrv 的角色和功能。</p>
+</aside>
+<h2 id="概述">概述</h2>
+<p>RocketMQ 是一个分布式的消息队列，分布式系统自然需要一个模块来负责“路由管理”、“服务注册与发现”。
+NameSrv (NameServer) 就是负责这部分的模块。</p>
+<p>前文(<a href="https://lament-z.com/docs/message-queue/rocketmq/send-msg.html">发送消息</a>)
+中提到了 Client 发送消息时会去 Namesrv 拉数据(updateTopicRouteInfoFromNameServer)，
+确认发给哪个 Broker 的哪个 Queue。这部分就类似路由功能。</p>
+<p>Broker 启动时会把自身注册到 NameSrv，如果是 NameSrv Cluster，那就注册到所有到 NameSrv
+上。NameSrv 与 Broker 之间保持长连接，10秒检测一次 Broker 是否存活，当检测的 Broker 挂掉时则从自身的<strong>路由注册表</strong>中删除该 Broker。这部分就类似“服务注册发现”。</p>
+<p>NameSrv 与常见的“服务注册发现”不太一样的地方是，它的各个节点之间并不会互相通信，就比如无论是 Eureka 还是 nacos ，他们是会相互同步信息最终数据一致的，但是 NameSrv 并不会，这是 RocketMQ 的特点之一，虽然可能会导致短暂的发送到各个 Broker 的消息不均匀，但这是可以接受的。</p>
+<h2 id="namesrv-的基本组成介绍">Namesrv 的基本组成介绍</h2>
+<p>Namesrv 本身是个基于 netty 的服务端。</p>
+<p>NamesrvController 负责初始化 netty 服务器，以及启动各种定时任务。</p>
+<p>processor 包里是各种事件的 Handler(netty 语境)。</p>
+<p>BrokerHousekeepingService 这个说是 Service ，本质是个 ChannelEventListener，只不过他监听的 Channel 状态大部分与清理无效 Broker 相关。</p>
+<p>RouteInfoManager 主要就是维护以下五个数据表：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span> private final HashMap&#x3C;String/* topic */, List&#x3C;QueueData>> topicQueueTable;</span></span>
+<span class="line"><span> private final HashMap&#x3C;String/* brokerName */, BrokerData> brokerAddrTable;</span></span>
+<span class="line"><span> private final HashMap&#x3C;String/* clusterName */, Set&#x3C;String/* brokerName */>> clusterAddrTable;</span></span>
+<span class="line"><span> private final HashMap&#x3C;String/* brokerAddr */, BrokerLiveInfo> brokerLiveTable;</span></span>
+<span class="line"><span> private final HashMap&#x3C;String/* brokerAddr */, List&#x3C;String>/* Filter Server */> filterServerTable;</span></span></code></pre>
+<p>可以看到，Broker / BrokerCluster / Topic 等信息都由 RouteInfoManager 进行管理。</p>
+<aside class="admonition admonition-note">
+<p class="admonition-title">笔记</p>
+<p>前文中提到由于 NameSrv 集群中，各个 NameSrv 之间并不会相互通信，因此会有短暂的路由信息不一致，从而导致消费发送存在少量的不均匀。</p>
+</aside>
+<aside class="admonition admonition-warning">
+<p class="admonition-title">注意</p>
+<p>NameSrv 的<strong>路由注册表</strong>发生变化时并不会通知<strong>消息生产者</strong>(后简称P)，如果实际场景有要求，P 端需要在发送消息时提供容错来保证消息发送成功。</p>
+</aside>
+<h2 id="源码分析">源码分析</h2>
+<p>对 NameSrv 有了大体认识之后我们来挨个看细节。</p>
+<h3 id="启动流程">启动流程</h3>
+<p>实际就是启动一个 NettyServer，大致流程为： <code>NamesrvStartup.class</code> 是启动类 -> <code>main()</code> -> <code>main0()</code> -> 创建 <code>NamesrvController</code> 的对象，启动该对象.</p>
+<p><code>main0()</code> 里会先创建一个 NamesrvController 的对象（其实就是自定义的 NettyServer）。 这个过程中会处理命令行参数/配置文件啥的，就把各种需要的参数/配置都准备好。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">  // main0</span></span>
+<span class="line"><span style="color:#E1E4E8">  NamesrvController controller </span><span style="color:#F97583">=</span><span style="color:#B392F0"> createNamesrvController</span><span style="color:#E1E4E8">(args);</span></span>
+<span class="line"></span></code></pre>
+<p>创建好 controller 之后接下来就启动它，也就是 <code>start(controller);</code>。</p>
+<p>这里会先执行 <code>controller.initialize()</code> 进行初始化工作，加载准备好的配置信息啦、创建 NettyServer 对象啦、创建线程池、启动定时任务等等，全部成功之后 <code> controller.start();</code> 才真正启动服务器。</p>
+<h3 id="检测心跳">检测心跳</h3>
+<p>每 10s 扫描一次 brokerLiveTable，如果发现过期的 broker，则删除。这个是<code>controller.initialize()</code>初始化时启动的定时任务之一。</p>
+<p>brokerLiveTable 是前面说的 RouteInfoManager 管理数据表之一，数据结构为 HashMap ，Key 是 broker 的地址，Value 是 Broker 对应的信息。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#E1E4E8">HashMap</span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8">String</span><span style="color:#6A737D">/* brokerAddr */</span><span style="color:#E1E4E8">, BrokerLiveInfo</span><span style="color:#F97583">></span><span style="color:#E1E4E8"> brokerLiveTable;</span></span></code></pre>
+<p>每 10s 扫描一次 brokerLiveTable 的工作就是这里处理的，它单独起个线程 10 秒扫描一次（下方源码）。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// scheduledExecutorService</span></span>
+<span class="line"><span style="color:#F97583">private</span><span style="color:#F97583"> final</span><span style="color:#E1E4E8"> ScheduledExecutorService scheduledExecutorService </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> Executors.</span><span style="color:#B392F0">newSingleThreadScheduledExecutor</span><span style="color:#E1E4E8">(</span><span style="color:#F97583">new</span><span style="color:#B392F0"> ThreadFactoryImpl</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#9ECBFF">      "NSScheduledThread"</span><span style="color:#E1E4E8">));</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">// 为了方便阅读 我这里改成了 lambda 表达式</span></span>
+<span class="line"><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.scheduledExecutorService.</span><span style="color:#B392F0">scheduleAtFixedRate</span><span style="color:#E1E4E8">(() </span><span style="color:#F97583">-></span><span style="color:#E1E4E8"> NamesrvController.this.routeInfoManager.</span><span style="color:#B392F0">scanNotActiveBroker</span><span style="color:#E1E4E8">(), </span><span style="color:#79B8FF">5</span><span style="color:#E1E4E8">, </span><span style="color:#79B8FF">10</span><span style="color:#E1E4E8">, TimeUnit.SECONDS);</span></span>
+<span class="line"></span></code></pre>
+<aside class="admonition admonition-note">
+<p class="admonition-title">笔记</p>
+<p>broker 默认是 30s 向 NameSrv 发一次心跳包。<br>
+NameSrv 10 秒扫一次它维护的 brokerLiveTable。</p>
+</aside>
+<p>扫描时对 Broker 进行判定，判断 broker 是否存活的逻辑：上次收到心跳包的时间 + 120s &#x3C; 系统当前时间。
+翻译一下其实就是：2分钟没收到过 broker 发来的心跳包就认为这个 broker 挂了，代码如下：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">  // last 来自 BrokerLiveInfo.lastUpdateTimestamp，aka，上次收到心跳包的时间</span></span>
+<span class="line"><span style="color:#6A737D">  // BROKER_CHANNEL_EXPIRED_TIME = 120s，也就是 broker_Channel 过期时间</span></span>
+<span class="line"><span style="color:#E1E4E8">  (last </span><span style="color:#F97583">+</span><span style="color:#E1E4E8"> BROKER_CHANNEL_EXPIRED_TIME) </span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8"> System.</span><span style="color:#B392F0">currentTimeMillis</span><span style="color:#E1E4E8">()</span></span></code></pre>
+<p>最后来看看他是如何删除 broker 信息的，<code>RouteInfoManager::scanNotActiveBroker</code>。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">  // RouteInfoManager::scanNotActiveBroker</span></span>
+<span class="line"><span style="color:#E1E4E8">  Iterator&#x3C;Entry&#x3C;</span><span style="color:#F97583">String</span><span style="color:#E1E4E8">, </span><span style="color:#F97583">BrokerLiveInfo</span><span style="color:#E1E4E8">>> it </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.brokerLiveTable.</span><span style="color:#B392F0">entrySet</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">iterator</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">  while</span><span style="color:#E1E4E8"> (it.</span><span style="color:#B392F0">hasNext</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#E1E4E8">      Entry&#x3C;</span><span style="color:#F97583">String</span><span style="color:#E1E4E8">, </span><span style="color:#F97583">BrokerLiveInfo</span><span style="color:#E1E4E8">> next </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> it.</span><span style="color:#B392F0">next</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">      long</span><span style="color:#E1E4E8"> last </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> next.</span><span style="color:#B392F0">getValue</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">getLastUpdateTimestamp</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> ((last </span><span style="color:#F97583">+</span><span style="color:#E1E4E8"> BROKER_CHANNEL_EXPIRED_TIME) </span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8"> System.</span><span style="color:#B392F0">currentTimeMillis</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#6A737D">        // 先尝试主动关闭 channel，内部逻辑就是 netty 的 closeChannel，添加了一个 listener 监控，成功关闭时打印 log</span></span>
+<span class="line"><span style="color:#6A737D">        // 注意这里的 Channel 是 netty 定义的(io.netty.channel.Channel)，不是 Java NIO 那个</span></span>
+<span class="line"><span style="color:#E1E4E8">          RemotingUtil.</span><span style="color:#B392F0">closeChannel</span><span style="color:#E1E4E8">(next.</span><span style="color:#B392F0">getValue</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">getChannel</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#6A737D">        // 从 brokerLiveTable 中删除过期 broker 信息</span></span>
+<span class="line"><span style="color:#E1E4E8">          it.</span><span style="color:#B392F0">remove</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">          log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"The broker channel expired, {} {}ms"</span><span style="color:#E1E4E8">, next.</span><span style="color:#B392F0">getKey</span><span style="color:#E1E4E8">(), BROKER_CHANNEL_EXPIRED_TIME);</span></span>
+<span class="line"><span style="color:#6A737D">        // 从方法命名看应该是 Channel 关闭后触发的方法</span></span>
+<span class="line"><span style="color:#6A737D">        // 正常使用方式应该是通过 BrokerHousekeepingService 定义的监控去调用，</span></span>
+<span class="line"><span style="color:#6A737D">        // 类似前面给 close 方法加个 Listener，监控关闭成功，然后打印关闭日志。</span></span>
+<span class="line"><span style="color:#6A737D">        // 然鹅这里不知道为何就这么直接调用了，不过这条流程本来就写的很成问题，不必深究</span></span>
+<span class="line"><span style="color:#6A737D">        // 这个方法是从 RouteInfoManager 维护的五个数据表里删除过期 broker 的对应信息。</span></span>
+<span class="line"><span style="color:#79B8FF">          this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">onChannelDestroy</span><span style="color:#E1E4E8">(next.</span><span style="color:#B392F0">getKey</span><span style="color:#E1E4E8">(), next.</span><span style="color:#B392F0">getValue</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">getChannel</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span></code></pre>
+<p><code>RouteInfoManager##onChannelDestroy</code>方法主要功能就是前面注释里说的从 RouteInfoManager 维护的五个数据表里删除过期 broker 的对应信息，这个方法正常的调用方式是通过 <code>BrokerHousekeepingService</code> 这个 ChannelEventListener 注册到 channel 的不同状态上去调用，比如:</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> onChannelClose</span><span style="color:#E1E4E8">(String remoteAddr, Channel channel) {</span></span>
+<span class="line"><span style="color:#79B8FF">      this</span><span style="color:#E1E4E8">.namesrvController.</span><span style="color:#B392F0">getRouteInfoManager</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">onChannelDestroy</span><span style="color:#E1E4E8">(remoteAddr, channel);</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span></code></pre>
+<p>而不应该像 <code>RouteInfoManager::scanNotActiveBroker</code> 里面那样直接调用，源码里也就这么一处是直接调用。
+然后你自然会发现，这一处不规范导致多了一堆迷一样的判定，代码可读性迅速降低。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">  public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> onChannelDestroy</span><span style="color:#E1E4E8">(String remoteAddr, Channel channel) {</span></span>
+<span class="line"><span style="color:#E1E4E8">      String brokerAddrFound </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // 遍历 brokerLiveTable，根据 channel 找 brokerAddr</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (channel </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#F97583">          try</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#F97583">              try</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#6A737D">                // 加读锁 这里的 this.lock 就是 JUC 提供的可重入读写锁 ReentrantReadWriteLock</span></span>
+<span class="line"><span style="color:#79B8FF">                  this</span><span style="color:#E1E4E8">.lock.</span><span style="color:#B392F0">readLock</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">lockInterruptibly</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#6A737D">                  // 迭代器</span></span>
+<span class="line"><span style="color:#E1E4E8">                  Iterator&#x3C;Entry&#x3C;</span><span style="color:#F97583">String</span><span style="color:#E1E4E8">, </span><span style="color:#F97583">BrokerLiveInfo</span><span style="color:#E1E4E8">>> itBrokerLiveTable </span><span style="color:#F97583">=</span></span>
+<span class="line"><span style="color:#79B8FF">                      this</span><span style="color:#E1E4E8">.brokerLiveTable.</span><span style="color:#B392F0">entrySet</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">iterator</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#6A737D">                  // 开始遍历</span></span>
+<span class="line"><span style="color:#F97583">                  while</span><span style="color:#E1E4E8"> (itBrokerLiveTable.</span><span style="color:#B392F0">hasNext</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                      Entry&#x3C;</span><span style="color:#F97583">String</span><span style="color:#E1E4E8">, </span><span style="color:#F97583">BrokerLiveInfo</span><span style="color:#E1E4E8">> entry </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> itBrokerLiveTable.</span><span style="color:#B392F0">next</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#6A737D">                      // 根据 channel 找对应的 brokerAddr 信息</span></span>
+<span class="line"><span style="color:#F97583">                      if</span><span style="color:#E1E4E8"> (entry.</span><span style="color:#B392F0">getValue</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">getChannel</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">==</span><span style="color:#E1E4E8"> channel) {</span></span>
+<span class="line"><span style="color:#6A737D">                        // 把找到的 brokerAddr 存到 brokerAddrFound 后面要用</span></span>
+<span class="line"><span style="color:#E1E4E8">                          brokerAddrFound </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> entry.</span><span style="color:#B392F0">getKey</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">                          break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">                      }</span></span>
+<span class="line"><span style="color:#E1E4E8">                  }</span></span>
+<span class="line"><span style="color:#E1E4E8">              } </span><span style="color:#F97583">finally</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#79B8FF">                  this</span><span style="color:#E1E4E8">.lock.</span><span style="color:#B392F0">readLock</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">unlock</span><span style="color:#E1E4E8">(); </span><span style="color:#6A737D">// 取消读锁</span></span>
+<span class="line"><span style="color:#E1E4E8">              }</span></span>
+<span class="line"><span style="color:#E1E4E8">          } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (Exception </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">              log.</span><span style="color:#B392F0">error</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"onChannelDestroy Exception"</span><span style="color:#E1E4E8">, e);</span></span>
+<span class="line"><span style="color:#E1E4E8">          }</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"><span style="color:#6A737D">      // 无法根据 channel 找到 brokerAddr 时，则直接使用 remoteAddr 参数</span></span>
+<span class="line"><span style="color:#6A737D">      // remoteAddr 参数 就是要删除的 brokerAddr</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">null</span><span style="color:#F97583"> ==</span><span style="color:#E1E4E8"> brokerAddrFound) {</span></span>
+<span class="line"><span style="color:#E1E4E8">          brokerAddrFound </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> remoteAddr;</span></span>
+<span class="line"><span style="color:#E1E4E8">      } </span><span style="color:#F97583">else</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#E1E4E8">          log.</span><span style="color:#B392F0">info</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"the broker's channel destroyed, {}, clean it's data structure at once"</span><span style="color:#E1E4E8">, brokerAddrFound);</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // 从五个数据表 中删除 broker 的相关信息。</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (brokerAddrFound </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#F97583"> &#x26;&#x26;</span><span style="color:#E1E4E8"> brokerAddrFound.</span><span style="color:#B392F0">length</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">></span><span style="color:#79B8FF"> 0</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">          try</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#F97583">              try</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#79B8FF">                  this</span><span style="color:#E1E4E8">.lock.</span><span style="color:#B392F0">writeLock</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">lockInterruptibly</span><span style="color:#E1E4E8">(); </span><span style="color:#6A737D">// 写锁</span></span>
+<span class="line"><span style="color:#6A737D">                  // 从 brokerLiveTable 中删除</span></span>
+<span class="line"><span style="color:#79B8FF">                  this</span><span style="color:#E1E4E8">.brokerLiveTable.</span><span style="color:#B392F0">remove</span><span style="color:#E1E4E8">(brokerAddrFound);</span></span>
+<span class="line"><span style="color:#6A737D">                  // 从 filterServerTable 中删除</span></span>
+<span class="line"><span style="color:#79B8FF">                  this</span><span style="color:#E1E4E8">.filterServerTable.</span><span style="color:#B392F0">remove</span><span style="color:#E1E4E8">(brokerAddrFound);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">                  String brokerNameFound </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">                  boolean</span><span style="color:#E1E4E8"> removeBrokerName </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> false</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">                  Iterator&#x3C;Entry&#x3C;</span><span style="color:#F97583">String</span><span style="color:#E1E4E8">, </span><span style="color:#F97583">BrokerData</span><span style="color:#E1E4E8">>> itBrokerAddrTable </span><span style="color:#F97583">=</span></span>
+<span class="line"><span style="color:#79B8FF">                      this</span><span style="color:#E1E4E8">.brokerAddrTable.</span><span style="color:#B392F0">entrySet</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">iterator</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">                  while</span><span style="color:#E1E4E8"> (itBrokerAddrTable.</span><span style="color:#B392F0">hasNext</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">&#x26;&#x26;</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">null</span><span style="color:#F97583"> ==</span><span style="color:#E1E4E8"> brokerNameFound)) {</span></span>
+<span class="line"><span style="color:#6A737D">                      // brokerData 里存的是 broker 主从集群的信息</span></span>
+<span class="line"><span style="color:#E1E4E8">                      BrokerData brokerData </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> itBrokerAddrTable.</span><span style="color:#B392F0">next</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">getValue</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#6A737D">                      // 主从集群的迭代器，Long 对应 brokerID, String 对应 brokerAddr</span></span>
+<span class="line"><span style="color:#E1E4E8">                      Iterator&#x3C;Entry&#x3C;</span><span style="color:#F97583">Long</span><span style="color:#E1E4E8">, </span><span style="color:#F97583">String</span><span style="color:#E1E4E8">>> it </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> brokerData.</span><span style="color:#B392F0">getBrokerAddrs</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">entrySet</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">iterator</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                      // 从主从集群里删除无效 broker</span></span>
+<span class="line"><span style="color:#F97583">                      while</span><span style="color:#E1E4E8"> (it.</span><span style="color:#B392F0">hasNext</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                          Entry&#x3C;</span><span style="color:#F97583">Long</span><span style="color:#E1E4E8">, </span><span style="color:#F97583">String</span><span style="color:#E1E4E8">> entry </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> it.</span><span style="color:#B392F0">next</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">                          Long brokerId </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> entry.</span><span style="color:#B392F0">getKey</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">                          String brokerAddr </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> entry.</span><span style="color:#B392F0">getValue</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">                          if</span><span style="color:#E1E4E8"> (brokerAddr.</span><span style="color:#B392F0">equals</span><span style="color:#E1E4E8">(brokerAddrFound)) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                              brokerNameFound </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> brokerData.</span><span style="color:#B392F0">getBrokerName</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">                              it.</span><span style="color:#B392F0">remove</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">                              log.</span><span style="color:#B392F0">info</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"remove brokerAddr[{}, {}] from brokerAddrTable, because channel destroyed"</span><span style="color:#E1E4E8">,</span></span>
+<span class="line"><span style="color:#E1E4E8">                                  brokerId, brokerAddr);</span></span>
+<span class="line"><span style="color:#F97583">                              break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">                          }</span></span>
+<span class="line"><span style="color:#E1E4E8">                      }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">                      if</span><span style="color:#E1E4E8"> (brokerData.</span><span style="color:#B392F0">getBrokerAddrs</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">isEmpty</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#6A737D">                        // broker 主从集群为空的话，设置 removeBrokerName 为 true，后面还要根据这个标记来判断是否要删除对应的 Topic</span></span>
+<span class="line"><span style="color:#E1E4E8">                          removeBrokerName </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> true</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">                          itBrokerAddrTable.</span><span style="color:#B392F0">remove</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">                          log.</span><span style="color:#B392F0">info</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"remove brokerName[{}] from brokerAddrTable, because channel destroyed"</span><span style="color:#E1E4E8">,</span></span>
+<span class="line"><span style="color:#E1E4E8">                              brokerData.</span><span style="color:#B392F0">getBrokerName</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">                      }</span></span>
+<span class="line"><span style="color:#E1E4E8">                  }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                  // 跟前面区别不大，这里是从 clusterAddrTable 中删除 cluster 以及这个 cluster 包含的 broker</span></span>
+<span class="line"><span style="color:#F97583">                  if</span><span style="color:#E1E4E8"> (brokerNameFound </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#F97583"> &#x26;&#x26;</span><span style="color:#E1E4E8"> removeBrokerName) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                      Iterator&#x3C;Entry&#x3C;</span><span style="color:#F97583">String</span><span style="color:#E1E4E8">, Set&#x3C;</span><span style="color:#F97583">String</span><span style="color:#E1E4E8">>>> it </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.clusterAddrTable.</span><span style="color:#B392F0">entrySet</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">iterator</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">                      while</span><span style="color:#E1E4E8"> (it.</span><span style="color:#B392F0">hasNext</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                          Entry&#x3C;</span><span style="color:#F97583">String</span><span style="color:#E1E4E8">, Set&#x3C;</span><span style="color:#F97583">String</span><span style="color:#E1E4E8">>> entry </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> it.</span><span style="color:#B392F0">next</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">                          String clusterName </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> entry.</span><span style="color:#B392F0">getKey</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">                          Set&#x3C;</span><span style="color:#F97583">String</span><span style="color:#E1E4E8">> brokerNames </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> entry.</span><span style="color:#B392F0">getValue</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">                          boolean</span><span style="color:#E1E4E8"> removed </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> brokerNames.</span><span style="color:#B392F0">remove</span><span style="color:#E1E4E8">(brokerNameFound);</span></span>
+<span class="line"><span style="color:#F97583">                          if</span><span style="color:#E1E4E8"> (removed) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                              log.</span><span style="color:#B392F0">info</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"remove brokerName[{}], clusterName[{}] from clusterAddrTable, because channel destroyed"</span><span style="color:#E1E4E8">,</span></span>
+<span class="line"><span style="color:#E1E4E8">                                  brokerNameFound, clusterName);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">                              if</span><span style="color:#E1E4E8"> (brokerNames.</span><span style="color:#B392F0">isEmpty</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                                  log.</span><span style="color:#B392F0">info</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"remove the clusterName[{}] from clusterAddrTable, because channel destroyed and no broker in this cluster"</span><span style="color:#E1E4E8">,</span></span>
+<span class="line"><span style="color:#E1E4E8">                                      clusterName);</span></span>
+<span class="line"><span style="color:#E1E4E8">                                  it.</span><span style="color:#B392F0">remove</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">                              }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">                              break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">                          }</span></span>
+<span class="line"><span style="color:#E1E4E8">                      }</span></span>
+<span class="line"><span style="color:#E1E4E8">                  }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                  // 从 topicQueueTable 中删除 对应的 topic</span></span>
+<span class="line"><span style="color:#F97583">                  if</span><span style="color:#E1E4E8"> (removeBrokerName) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                      Iterator&#x3C;Entry&#x3C;</span><span style="color:#F97583">String</span><span style="color:#E1E4E8">, List&#x3C;</span><span style="color:#F97583">QueueData</span><span style="color:#E1E4E8">>>> itTopicQueueTable </span><span style="color:#F97583">=</span></span>
+<span class="line"><span style="color:#79B8FF">                          this</span><span style="color:#E1E4E8">.topicQueueTable.</span><span style="color:#B392F0">entrySet</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">iterator</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">                      while</span><span style="color:#E1E4E8"> (itTopicQueueTable.</span><span style="color:#B392F0">hasNext</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                          Entry&#x3C;</span><span style="color:#F97583">String</span><span style="color:#E1E4E8">, List&#x3C;</span><span style="color:#F97583">QueueData</span><span style="color:#E1E4E8">>> entry </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> itTopicQueueTable.</span><span style="color:#B392F0">next</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">                          String topic </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> entry.</span><span style="color:#B392F0">getKey</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">                          List&#x3C;</span><span style="color:#F97583">QueueData</span><span style="color:#E1E4E8">> queueDataList </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> entry.</span><span style="color:#B392F0">getValue</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">                          Iterator&#x3C;</span><span style="color:#F97583">QueueData</span><span style="color:#E1E4E8">> itQueueData </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> queueDataList.</span><span style="color:#B392F0">iterator</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">                          while</span><span style="color:#E1E4E8"> (itQueueData.</span><span style="color:#B392F0">hasNext</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                              QueueData queueData </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> itQueueData.</span><span style="color:#B392F0">next</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">                              if</span><span style="color:#E1E4E8"> (queueData.</span><span style="color:#B392F0">getBrokerName</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">equals</span><span style="color:#E1E4E8">(brokerNameFound)) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                                  itQueueData.</span><span style="color:#B392F0">remove</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">                                  log.</span><span style="color:#B392F0">info</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"remove topic[{} {}], from topicQueueTable, because channel destroyed"</span><span style="color:#E1E4E8">,</span></span>
+<span class="line"><span style="color:#E1E4E8">                                      topic, queueData);</span></span>
+<span class="line"><span style="color:#E1E4E8">                              }</span></span>
+<span class="line"><span style="color:#E1E4E8">                          }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">                          if</span><span style="color:#E1E4E8"> (queueDataList.</span><span style="color:#B392F0">isEmpty</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                              itTopicQueueTable.</span><span style="color:#B392F0">remove</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">                              log.</span><span style="color:#B392F0">info</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"remove topic[{}] all queue, from topicQueueTable, because channel destroyed"</span><span style="color:#E1E4E8">,</span></span>
+<span class="line"><span style="color:#E1E4E8">                                  topic);</span></span>
+<span class="line"><span style="color:#E1E4E8">                          }</span></span>
+<span class="line"><span style="color:#E1E4E8">                      }</span></span>
+<span class="line"><span style="color:#E1E4E8">                  }</span></span>
+<span class="line"><span style="color:#E1E4E8">              } </span><span style="color:#F97583">finally</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#79B8FF">                  this</span><span style="color:#E1E4E8">.lock.</span><span style="color:#B392F0">writeLock</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">unlock</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">              }</span></span>
+<span class="line"><span style="color:#E1E4E8">          } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (Exception </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">              log.</span><span style="color:#B392F0">error</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"onChannelDestroy Exception"</span><span style="color:#E1E4E8">, e);</span></span>
+<span class="line"><span style="color:#E1E4E8">          }</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span></code></pre>
+<h3 id="10分钟打印一次配置信息">10分钟打印一次配置信息</h3>
+<p>就是打印 KVConfigManager 管理的配置信息。
+略。</p>
+<h3 id="routeinfomanager">RouteInfoManager</h3>
+<p>Namesrv 承担着类似服务发现/路由的功能，RouteInfoManager 这个类就可以看作是路由功能的实现。</p>
+<h4 id="五个数据表介绍">五个数据表介绍</h4>
+<p>前面说了，它维护了五个数据表：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span> private final HashMap&#x3C;String/* topic */, List&#x3C;QueueData>> topicQueueTable;</span></span>
+<span class="line"><span> private final HashMap&#x3C;String/* brokerName */, BrokerData> brokerAddrTable;</span></span>
+<span class="line"><span> private final HashMap&#x3C;String/* clusterName */, Set&#x3C;String/* brokerName */>> clusterAddrTable;</span></span>
+<span class="line"><span> private final HashMap&#x3C;String/* brokerAddr */, BrokerLiveInfo> brokerLiveTable;</span></span>
+<span class="line"><span> private final HashMap&#x3C;String/* brokerAddr */, List&#x3C;String>/* Filter Server */> filterServerTable;</span></span></code></pre>
+<aside class="admonition admonition-note">
+<p class="admonition-title">笔记</p>
+<p>简单了解一下 RocketMQ 的基本概念，可以帮助理解 RouteInfoManager 维护了些什么东西</p>
+<p>RocketMQ 主要基于订阅/发布机制，一个 topic 可以拥有多个 Queue，一个 Broker 默认情况下会为每个 topic 创建 4个 readQueue 和 4个 writeQueue。</p>
+<p>多个 brokerName 相同的 broker 可以组成一个主从集群，这个主从集群的集群名存储在 cluster 中。 主从 broker 之间通过 brokerID 进行区分，一个 broker 的 brokerID = 0l，则为主节点；brokerID > 0l 时为从节点。</p>
+</aside>
+<p>接下来分别看一下这五个数据表。</p>
+<h4 id="topicqueuetable">topicQueueTable</h4>
+<p><code>private final HashMap&#x3C;String/* topic */, List&#x3C;QueueData>> topicQueueTable;</code></p>
+<p>这个数据表里存储的是每个 topic 和自身所对应的 broker + queue 的信息列表。
+换句话说这个是 topic 的路由表，发送消息时会根据这个表进行负载均衡。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// QueueData</span></span>
+<span class="line"><span style="color:#F97583"> private</span><span style="color:#E1E4E8"> String brokerName;</span></span>
+<span class="line"><span style="color:#F97583"> private</span><span style="color:#F97583"> int</span><span style="color:#E1E4E8"> readQueueNums;</span></span>
+<span class="line"><span style="color:#F97583"> private</span><span style="color:#F97583"> int</span><span style="color:#E1E4E8"> writeQueueNums;</span></span>
+<span class="line"><span style="color:#F97583"> private</span><span style="color:#F97583"> int</span><span style="color:#E1E4E8"> perm; </span><span style="color:#6A737D">// 读写权限</span></span>
+<span class="line"><span style="color:#F97583"> private</span><span style="color:#F97583"> int</span><span style="color:#E1E4E8"> topicSysFlag; </span><span style="color:#6A737D">// topic 同步标记</span></span></code></pre>
+<ul>
+<li>
+<p>brokerAddrTable</p>
+<p><code>private final HashMap&#x3C;String/* brokerName */, BrokerData> brokerAddrTable;</code></p>
+<p>这个里面存的是 BrokerName 和它对应的 broker 主从集群信息。<br>
+如果一个 broker 的 brokerId 为 0L，那它就是主broker。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// BrokerData</span></span>
+<span class="line"><span style="color:#F97583">  private</span><span style="color:#E1E4E8"> String cluster;</span></span>
+<span class="line"><span style="color:#F97583">  private</span><span style="color:#E1E4E8"> String brokerName;</span></span>
+<span class="line"><span style="color:#F97583">  private</span><span style="color:#E1E4E8"> HashMap</span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8">Long</span><span style="color:#6A737D">/* brokerId */</span><span style="color:#E1E4E8">, String</span><span style="color:#6A737D">/* broker address */</span><span style="color:#F97583">></span><span style="color:#E1E4E8"> brokerAddrs;</span></span></code></pre>
+</li>
+<li>
+<p>clusterAddrTable</p>
+<p><code>private final HashMap&#x3C;String/* clusterName */, Set&#x3C;String/* brokerName */>> clusterAddrTable;</code></p>
+<p>这个就是集群路由表，clusterName 和属于该集群的所有 broker 的 brokerName 集合一一映射。</p>
+</li>
+<li>
+<p>brokerLiveTable</p>
+<p><code>private final HashMap&#x3C;String/* brokerAddr */, BrokerLiveInfo> brokerLiveTable;</code></p>
+<p>brokerAddr 和其对应的存活信息（BrokerLiveInfo）。<br>
+每次 Namesrv 收到 broker 发来的心跳包后都会根据 brokerAddr 来更新对应的 BrokerLiveInfo。</p>
+</li>
+<li>
+<p>filterServerTable<br>
+<code>private final HashMap&#x3C;String/* brokerAddr */, List&#x3C;String>/* Filter Server */> filterServerTable;</code></p>
+<p>这个是 brokerAddr 与 FilterServer列表的对应关系。</p>
+</li>
+</ul>
+<h3 id="注册更新-broker-信息">注册/更新 Broker 信息</h3>
+<p>Broker 每隔30秒向 Namesrv 集群发送一次心跳包（启动时也会发送一次），Namesrv 收到心跳包后会去更新对应的 BrokerLiveInfo，具体的说是更新上一次收到该 broker 发来心跳包的时间戳(<code>BrokerLiveInfo.lastUpdateTimestamp</code>)。
+同时 Namesrv 会每隔10秒扫描一次整个 brokerLiveTable，如果任意 broker 的 lastUpdateTimestamp 超过120秒没有更新过则从所有数据表中删除该 Broker 的信息，同时关闭 Channel (Netty语境)，或者说是关闭 Socket 连接。</p>
+<ul>
+<li>
+<p>Broker 发送心跳包</p>
+<p>这部分源码分析放到 Broker 章节，其实这部分如果熟悉 Netty 的话就挺简单的，就是发个请求，不熟悉的话最好先看看 Netty。</p>
+</li>
+<li>
+<p>Namesrv 处理心跳包</p>
+<p>由于 RocketMQ 是基于 Netty 来进行网络通信的，而对于 Netty 来说，所有的“请求”都是 Socket
+传入的数据包。因此要区分不同“请求”，通常的做法是发送数据的时候额外携带“请求类型”，
+通过 Decoder 解码数据后再判定是什么类型的”请求”。</p>
+<p>客户端发送请求时候将请求类型+请求参数一起通过编码器（Encoder）编码为 byte 数组（或者理解为二进制数据，就像 Redis 那样，这样当 NettyServer 收到数据包时，先通过解码器(Decoder)解码为 Java 对象，然后就可以判断请求类型了。</p>
+<p>这个过程也是通讯协议从设计到实践的过程，有兴趣可以在自己的 netty demo 里面先自定义一个协议，然后手动实践一下。</p>
+</li>
+</ul>
+<aside class="admonition admonition-note">
+<p class="admonition-title">笔记</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span> 这里提到的 Encoder/Decoder 以及后续判断请求类型这些在 Netty 语境都是不同的 handler。</span></span></code></pre>
+</aside>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span>RocketMQ 的习惯是把 handler 都放在 processor 包下面，所以有了上面的基础知识我们就知道去哪里找 Namesrv 处理心跳包的逻辑了。</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>``org.apache.rocketmq.namesrv.processor.DefaultRequestProcessor``就是我们要找的类。  </span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>这个类也简单，可以先大概浏览一遍，就是``processRequest()``方法里面通过`` switch (request.getCode())``来判断请求类型，然后根据请求类型转发给后续处理方法。</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>``org.apache.rocketmq.common.protocol.RequestCode``里面定义了所有的请求类型CODE。</span></span>
+<span class="line"><span>我们这里要关注的是 Broker 发来的注册请求，所以你搜 BROKER 或者 REGISTER 就可以了。</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>```java</span></span>
+<span class="line"><span>case RequestCode.REGISTER_BROKER:</span></span>
+<span class="line"><span>     Version brokerVersion = MQVersion.value2Version(request.getVersion());</span></span>
+<span class="line"><span>     if (brokerVersion.ordinal() >= MQVersion.Version.V3_0_11.ordinal()) {</span></span>
+<span class="line"><span>        return this.registerBrokerWithFilterServer(ctx, request);</span></span>
+<span class="line"><span>     } else {</span></span>
+<span class="line"><span>        return this.registerBroker(ctx, request);</span></span>
+<span class="line"><span>     }</span></span>
+<span class="line"><span>```</span></span>
+<span class="line"><span>可以看到它提供了两个注册方法，一个是带 FilterServer 模式的，一个是普通的注册。</span></span>
+<span class="line"><span>这里只分析``this.registerBroker(ctx, request);``。</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>```java</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>// 首先这里的入参不用管，就是 netty 中典型的 handler 方法，看过 netty 自然秒懂</span></span>
+<span class="line"><span>public RemotingCommand registerBroker(ChannelHandlerContext ctx,</span></span>
+<span class="line"><span>    RemotingCommand request) throws RemotingCommandException {</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>    // 从这里开始跳过 都是 netty 构造数据包的内容</span></span>
+<span class="line"><span>    final RemotingCommand response = RemotingCommand.createResponseCommand(RegisterBrokerResponseHeader.class);</span></span>
+<span class="line"><span>    final RegisterBrokerResponseHeader responseHeader = (RegisterBrokerResponseHeader) response.readCustomHeader();</span></span>
+<span class="line"><span>    final RegisterBrokerRequestHeader requestHeader =</span></span>
+<span class="line"><span>        (RegisterBrokerRequestHeader) request.decodeCommandCustomHeader(RegisterBrokerRequestHeader.class);</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>    if (!checksum(ctx, request, requestHeader)) {</span></span>
+<span class="line"><span>        response.setCode(ResponseCode.SYSTEM_ERROR);</span></span>
+<span class="line"><span>        response.setRemark("crc32 not match");</span></span>
+<span class="line"><span>        return response;</span></span>
+<span class="line"><span>    }</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>    TopicConfigSerializeWrapper topicConfigWrapper;</span></span>
+<span class="line"><span>    if (request.getBody() != null) {</span></span>
+<span class="line"><span>        topicConfigWrapper = TopicConfigSerializeWrapper.decode(request.getBody(), TopicConfigSerializeWrapper.class);</span></span>
+<span class="line"><span>    } else {</span></span>
+<span class="line"><span>        topicConfigWrapper = new TopicConfigSerializeWrapper();</span></span>
+<span class="line"><span>        topicConfigWrapper.getDataVersion().setCounter(new AtomicLong(0));</span></span>
+<span class="line"><span>        topicConfigWrapper.getDataVersion().setTimestamp(0);</span></span>
+<span class="line"><span>    }</span></span>
+<span class="line"><span>    // 以上都不用看，编码解码校验请求，不懂的先去看 Netty</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>    RegisterBrokerResult result = this.namesrvController.getRouteInfoManager().registerBroker(</span></span>
+<span class="line"><span>        requestHeader.getClusterName(),</span></span>
+<span class="line"><span>        requestHeader.getBrokerAddr(),</span></span>
+<span class="line"><span>        requestHeader.getBrokerName(),</span></span>
+<span class="line"><span>        requestHeader.getBrokerId(),</span></span>
+<span class="line"><span>        requestHeader.getHaServerAddr(),</span></span>
+<span class="line"><span>        topicConfigWrapper,</span></span>
+<span class="line"><span>        null,</span></span>
+<span class="line"><span>        ctx.channel()</span></span>
+<span class="line"><span>    );</span></span>
+<span class="line"><span>    // 这里开始往后也不用看，就是构造 response 的数据包</span></span>
+<span class="line"><span>    responseHeader.setHaServerAddr(result.getHaServerAddr());</span></span>
+<span class="line"><span>    responseHeader.setMasterAddr(result.getMasterAddr());</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>    byte[] jsonValue = this.namesrvController.getKvConfigManager().getKVListByNamespace(NamesrvUtil.NAMESPACE_ORDER_TOPIC_CONFIG);</span></span>
+<span class="line"><span>    response.setBody(jsonValue);</span></span>
+<span class="line"><span>    response.setCode(ResponseCode.SUCCESS);</span></span>
+<span class="line"><span>    response.setRemark(null);</span></span>
+<span class="line"><span>    return response;</span></span>
+<span class="line"><span>}</span></span>
+<span class="line"><span>```</span></span>
+<span class="line"><span>所以你看``DefaultRequestProcessor``就是转发了一下注册请求，真正处理注册逻辑的是``RouteInfoManager::registerBroker``。</span></span>
+<span class="line"><span>下面来看这部分代码：   </span></span>
+<span class="line"><span>```java</span></span>
+<span class="line"><span>public RegisterBrokerResult registerBroker(</span></span>
+<span class="line"><span>    final String clusterName,</span></span>
+<span class="line"><span>    final String brokerAddr,</span></span>
+<span class="line"><span>    final String brokerName,</span></span>
+<span class="line"><span>    final long brokerId,</span></span>
+<span class="line"><span>    final String haServerAddr,</span></span>
+<span class="line"><span>    final TopicConfigSerializeWrapper topicConfigWrapper,</span></span>
+<span class="line"><span>    final List&#x3C;String> filterServerList,</span></span>
+<span class="line"><span>    final Channel channel) {</span></span>
+<span class="line"><span>    RegisterBrokerResult result = new RegisterBrokerResult();</span></span>
+<span class="line"><span>    try {</span></span>
+<span class="line"><span>        try {</span></span>
+<span class="line"><span>          // RouteInfoManager 中维护的五个数据表都是 HashMap</span></span>
+<span class="line"><span>          // 并且通过前面的代码我们知道会有一个线程定期扫描并剔除无效 broker，五个表都有涉及。</span></span>
+<span class="line"><span>          // 所以修改前一定要加锁防止并发问题</span></span>
+<span class="line"><span>            this.lock.writeLock().lockInterruptibly();</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>          // --------------  处理 clusterAddrTable ---------------------</span></span>
+<span class="line"><span>            // 先判断 发送请求的 Broker 所属集群是否存在，如果不存在就添加集群</span></span>
+<span class="line"><span>            Set&#x3C;String> brokerNames = this.clusterAddrTable.get(clusterName);</span></span>
+<span class="line"><span>            if (null == brokerNames) {</span></span>
+<span class="line"><span>                brokerNames = new HashSet&#x3C;String>();</span></span>
+<span class="line"><span>                this.clusterAddrTable.put(clusterName, brokerNames);</span></span>
+<span class="line"><span>            }</span></span>
+<span class="line"><span>            brokerNames.add(brokerName);</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>          // --------------  clusterAddrTable 完成 --------------------</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>          // -------------------- 处理 brokerAddrTable --------------------</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>            boolean registerFirst = false;</span></span>
+<span class="line"><span>            // 先确认 brokerName 对应的 brokerData 是否存在，如果不存在则创建。</span></span>
+<span class="line"><span>            BrokerData brokerData = this.brokerAddrTable.get(brokerName);</span></span>
+<span class="line"><span>            if (null == brokerData) {</span></span>
+<span class="line"><span>              // 这里标记为首次注册，因为当 brokerAddrTable 里连 BrokerData 都没有，说明这个主从集群里一台 broker 都没有</span></span>
+<span class="line"><span>                registerFirst = true;  </span></span>
+<span class="line"><span>                brokerData = new BrokerData(clusterName, brokerName, new HashMap&#x3C;Long, String>());</span></span>
+<span class="line"><span>                this.brokerAddrTable.put(brokerName, brokerData);</span></span>
+<span class="line"><span>            }</span></span>
+<span class="line"><span>            Map&#x3C;Long, String> brokerAddrsMap = brokerData.getBrokerAddrs();</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>            /*</span></span>
+<span class="line"><span>            注册过程中，如果发起注册请求的 broker 是已经存在于 brokerAddrTable 的 slave broker,</span></span>
+<span class="line"><span>            但是请求参数 brokerID 为0的话，会发生主从交换。</span></span>
+<span class="line"><span>            实际上交换不太准确，类似晋升，因为这时候 master 已经挂了，slave broker 现在作为 master 来重新注册而已。</span></span>
+<span class="line"><span>            因此处理逻辑只需要先删除掉原来的 slave broker 信息，然后重走一次注册流程即可。</span></span>
+<span class="line"><span>            */</span></span>
+<span class="line"><span>            //Switch slave to master: first remove &#x3C;1, IP:PORT> in namesrv, then add &#x3C;0, IP:PORT></span></span>
+<span class="line"><span>            //The same IP:PORT must only have one record in brokerAddrTable</span></span>
+<span class="line"><span>            Iterator&#x3C;Entry&#x3C;Long, String>> it = brokerAddrsMap.entrySet().iterator();</span></span>
+<span class="line"><span>            while (it.hasNext()) {</span></span>
+<span class="line"><span>                Entry&#x3C;Long, String> item = it.next();</span></span>
+<span class="line"><span>                if (null != brokerAddr &#x26;&#x26; brokerAddr.equals(item.getValue()) &#x26;&#x26; brokerId != item.getKey()) {</span></span>
+<span class="line"><span>                    it.remove();</span></span>
+<span class="line"><span>                }</span></span>
+<span class="line"><span>            }</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>            // 再次判断是否为首次注册</span></span>
+<span class="line"><span>            String oldAddr = brokerData.getBrokerAddrs().put(brokerId, brokerAddr);</span></span>
+<span class="line"><span>            // oldAddr == null 就回到了前面第一次标记的情况</span></span>
+<span class="line"><span>            // oldAddr != null 那说明有新的 broker 代替了该 brokerID 对应的旧 broker，这是第二种首次注册的情况</span></span>
+<span class="line"><span>            registerFirst = registerFirst || (null == oldAddr);</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>            // Broker 为 主节点，并且该 Broker 对应的 topicConfig 信息发生变化(包括首次注册)</span></span>
+<span class="line"><span>            // 这个情况下，需要创建/更新该 Broker 对应的 Topic 信息。</span></span>
+<span class="line"><span>            // 说白了就是维护 topicQueueTable 中与该 Broker 相关的信息。</span></span>
+<span class="line"><span>            if (null != topicConfigWrapper</span></span>
+<span class="line"><span>                &#x26;&#x26; MixAll.MASTER_ID == brokerId) {</span></span>
+<span class="line"><span>                if (this.isBrokerTopicConfigChanged(brokerAddr, topicConfigWrapper.getDataVersion())</span></span>
+<span class="line"><span>                    || registerFirst) {</span></span>
+<span class="line"><span>                    ConcurrentMap&#x3C;String, TopicConfig> tcTable =</span></span>
+<span class="line"><span>                        topicConfigWrapper.getTopicConfigTable();</span></span>
+<span class="line"><span>                    if (tcTable != null) {</span></span>
+<span class="line"><span>                        for (Map.Entry&#x3C;String, TopicConfig> entry : tcTable.entrySet()) {</span></span>
+<span class="line"><span>                          // 这个方法就不详细展开了，其内容就是</span></span>
+<span class="line"><span>                          // 1. 利用 brokerName 和 topicConfig（aka entry.getValue()）来组装 queueData</span></span>
+<span class="line"><span>                          // 2. topicQueueTable 利用 topicConfig.getTopicName() 来判断该 topic 的信息是否存在</span></span>
+<span class="line"><span>                          // 3. 不存在就把这个 topic 注册进来，存在就更新  </span></span>
+<span class="line"><span>                            this.createAndUpdateQueueData(brokerName, entry.getValue());</span></span>
+<span class="line"><span>                        }</span></span>
+<span class="line"><span>                    }</span></span>
+<span class="line"><span>                }</span></span>
+<span class="line"><span>            }</span></span>
+<span class="line"><span>            // 这里就是之前心跳包时候说的，更新 brokerLiveTable</span></span>
+<span class="line"><span>            BrokerLiveInfo prevBrokerLiveInfo = this.brokerLiveTable.put(brokerAddr,</span></span>
+<span class="line"><span>                new BrokerLiveInfo(</span></span>
+<span class="line"><span>                    System.currentTimeMillis(),</span></span>
+<span class="line"><span>                    topicConfigWrapper.getDataVersion(),</span></span>
+<span class="line"><span>                    channel,</span></span>
+<span class="line"><span>                    haServerAddr));</span></span>
+<span class="line"><span>            if (null == prevBrokerLiveInfo) {// 首次注册</span></span>
+<span class="line"><span>                log.info("new broker registered, {} HAServer: {}", brokerAddr, haServerAddr);</span></span>
+<span class="line"><span>            }</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>            // filterServer 模式</span></span>
+<span class="line"><span>            if (filterServerList != null) {</span></span>
+<span class="line"><span>                if (filterServerList.isEmpty()) {</span></span>
+<span class="line"><span>                    this.filterServerTable.remove(brokerAddr);</span></span>
+<span class="line"><span>                } else {</span></span>
+<span class="line"><span>                    this.filterServerTable.put(brokerAddr, filterServerList);</span></span>
+<span class="line"><span>                }</span></span>
+<span class="line"><span>            }</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>            if (MixAll.MASTER_ID != brokerId) {</span></span>
+<span class="line"><span>                String masterAddr = brokerData.getBrokerAddrs().get(MixAll.MASTER_ID);</span></span>
+<span class="line"><span>                if (masterAddr != null) {</span></span>
+<span class="line"><span>                    BrokerLiveInfo brokerLiveInfo = this.brokerLiveTable.get(masterAddr);</span></span>
+<span class="line"><span>                    if (brokerLiveInfo != null) {</span></span>
+<span class="line"><span>                        result.setHaServerAddr(brokerLiveInfo.getHaServerAddr());</span></span>
+<span class="line"><span>                        result.setMasterAddr(masterAddr);</span></span>
+<span class="line"><span>                    }</span></span>
+<span class="line"><span>                }</span></span>
+<span class="line"><span>            }</span></span>
+<span class="line"><span>        } finally {</span></span>
+<span class="line"><span>            this.lock.writeLock().unlock();</span></span>
+<span class="line"><span>        }</span></span>
+<span class="line"><span>    } catch (Exception e) {</span></span>
+<span class="line"><span>        log.error("registerBroker Exception", e);</span></span>
+<span class="line"><span>    }</span></span>
+<span class="line"><span></span></span>
+<span class="line"><span>    return result;</span></span>
+<span class="line"><span>}</span></span>
+<span class="line"><span>```</span></span></code></pre>
+<h3 id="注销删除-broker-信息">注销/删除 Broker 信息</h3>
+<p>Namesrv 注销 broker 分两种情况：</p>
+<ol>
+<li>
+<p>120秒没收到 broker 发来的心跳包，自动删除，这个前面分析过了。</p>
+</li>
+<li>
+<p>Broker 正常关闭时会给 Namesrv 发出注销请求（unregisterBroker）。</p>
+</li>
+</ol>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span>有兴趣的话可以按照之前分析 broker 注册的思路在 Namesrv 的代码中找到如下方法自行分析。</span></span></code></pre>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span>public RemotingCommand unregisterBroker(ChannelHandlerContext ctx, RemotingCommand request)</span></span></code></pre>
+<p>两种情况下，Namesrv 的处理逻辑是一致的，都是从<code>RouteInfoManager</code> 维护的数据表中删除/更新与该 broker 相关的信息，
+唯一的区别就是 broker 正常注销的话，Namesrv 不会主动关闭 channel，因为他要给 Broker 返回注销成功的 response。</p></div><footer class="article-foot"><nav class="pager" aria-label="上一篇 / 下一篇"><a href="/docs/message-queue/rocketmq/send-msg/"><span class="pager__label">上一篇</span><span class="pager__title">RocketMQ 源码分析-发送消息</span></a><a href="/docs/message-queue/rocketmq/broker/"><span class="pager__label">下一篇</span><span class="pager__title">RocketMQ 源码分析-Broker</span></a></nav><p class="copyright">本文版权归 lament-z 所有，转载请注明出处。 · https://blog.lament-z.com</p></footer></article><nav class="toc" data-toc aria-label="文章目录"><p class="toc__label">目录</p><ol><li class="depth-2"><a href="#概述" data-toc-link="概述">概述</a></li><li class="depth-2"><a href="#namesrv-的基本组成介绍" data-toc-link="namesrv-的基本组成介绍">Namesrv 的基本组成介绍</a></li><li class="depth-2"><a href="#源码分析" data-toc-link="源码分析">源码分析</a></li><li class="depth-3"><a href="#启动流程" data-toc-link="启动流程">启动流程</a></li><li class="depth-3"><a href="#检测心跳" data-toc-link="检测心跳">检测心跳</a></li><li class="depth-3"><a href="#10分钟打印一次配置信息" data-toc-link="10分钟打印一次配置信息">10分钟打印一次配置信息</a></li><li class="depth-3"><a href="#routeinfomanager" data-toc-link="routeinfomanager">RouteInfoManager</a></li><li class="depth-3"><a href="#注册更新-broker-信息" data-toc-link="注册更新-broker-信息">注册/更新 Broker 信息</a></li><li class="depth-3"><a href="#注销删除-broker-信息" data-toc-link="注销删除-broker-信息">注销/删除 Broker 信息</a></li></ol></nav><script type="module">var e=document.querySelector(`[data-toc]`),t=Array.from(document.querySelectorAll(`[data-toc-link]`));if(e&&t.length>0){let e=t.map(e=>document.getElementById(e.dataset.tocLink??``)).filter(e=>!!e),n=e=>{for(let n of t)n.classList.toggle(`is-active`,n.dataset.tocLink===e)},r=0,i=()=>{r=0;let t=e[0]?.id??``;for(let n of e)n.getBoundingClientRect().top<=200&&(t=n.id);n(t)},a=()=>{r||=window.requestAnimationFrame(i)};window.addEventListener(`scroll`,a,{passive:!0}),window.addEventListener(`resize`,a),i()}</script></div></div></main><footer class="site-footer"><div class="frame site-footer__inner"><div><p class="site-footer__mark">鲸鱼气球 · Whale Balloon</p><p class="site-footer__tagline">Cast a cold eye, on life, on death. Horseman, pass by.</p></div><nav class="site-footer__links" aria-label="页脚导航"><a href="/blog/">Blog</a><a href="/docs/">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><a href="https://lament-z.com" rel="me">Studio</a><a href="mailto:lament.wy@gmail.com">Email</a></nav><p class="site-footer__legal">© 2023–2026 lament<br>MIT · Built with Astro</p></div></footer><script type="module">var e=document.documentElement,t=document.querySelector(`[data-theme-toggle]`),n=()=>{if(!t)return;let n=e.dataset.theme===`dark`;t.setAttribute(`aria-pressed`,String(n)),t.setAttribute(`aria-label`,n?`切换到浅色模式`:`切换到深色模式`)};t?.addEventListener(`click`,()=>{let t=e.dataset.theme===`dark`?`light`:`dark`;e.dataset.theme=t;try{localStorage.setItem(`theme`,t)}catch{}n()}),n(),document.querySelectorAll(`.prose pre`).forEach(e=>{let t=document.createElement(`button`);t.type=`button`,t.className=`copy-code`,t.textContent=`copy`,t.addEventListener(`click`,async()=>{let n=e.querySelector(`code`)?.innerText??``;try{await navigator.clipboard.writeText(n),t.textContent=`copied`,window.setTimeout(()=>{t.textContent=`copy`},1600)}catch{t.textContent=`failed`}}),e.appendChild(t)});</script></body></html>

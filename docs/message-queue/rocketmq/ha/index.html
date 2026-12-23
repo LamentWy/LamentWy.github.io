@@ -1,0 +1,389 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>RocketMQ 源码分析-高可用 HA · 鲸鱼气球</title><meta name="description" content="Cast a cold eye, on life, on death. Horseman, pass by. —— 鲸鱼气球的随笔与技术归档。"><link rel="canonical" href="https://blog.lament-z.com/docs/message-queue/rocketmq/ha/"><link rel="icon" href="/favicon.ico" sizes="any"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="sitemap" href="/sitemap-index.xml"><meta name="theme-color" content="#f4f6f6" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0a141a" media="(prefers-color-scheme: dark)"><meta property="og:site_name" content="鲸鱼气球"><meta property="og:type" content="article"><meta property="og:title" content="RocketMQ 源码分析-高可用 HA · 鲸鱼气球"><meta property="og:description" content="Cast a cold eye, on life, on death. Horseman, pass by. —— 鲸鱼气球的随笔与技术归档。"><meta property="og:url" content="https://blog.lament-z.com/docs/message-queue/rocketmq/ha/"><meta property="og:image" content="https://blog.lament-z.com/whale-balloon.jpg"><meta name="twitter:card" content="summary_large_image"><script>
+      (() => {
+        try {
+          const saved = localStorage.getItem("theme");
+          const preferred = window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light";
+          document.documentElement.dataset.theme = saved || preferred;
+        } catch {
+          document.documentElement.dataset.theme = "light";
+        }
+      })();
+    </script><script async src="https://www.googletagmanager.com/gtag/js?id=G-B47LPLXBQP"></script><script>(function(){const id = "G-B47LPLXBQP";
+
+            window.dataLayer = window.dataLayer || [];
+            function gtag() {
+              window.dataLayer.push(arguments);
+            }
+            gtag("js", new Date());
+            gtag("config", id);
+          })();</script><link rel="stylesheet" href="/_astro/Base.F3P7aTkZ.css"></head><body><a class="skip-link" href="#main">跳到正文</a><header class="site-header"><div class="frame site-header__inner"><a class="brand" href="/" aria-label="鲸鱼气球 首页"><span class="brand__mark">鲸鱼气球</span><span class="brand__latin">Whale Balloon</span></a><nav class="site-nav" aria-label="主导航"><a href="/blog/">Blog</a><a href="/docs/" aria-current="true">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="切换深色模式"><svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"></path></svg><svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg></button></nav></div></header><main id="main" class="main"><div class="frame"><div class="article-shell article-shell--with-nav"><nav class="article-nav" aria-label="本节目录"><p class="article-nav__label">本节目录</p><ul><li><a href="/docs/message-queue/rocketmq/intro/">RocketMQ 源码分析-概述</a></li><li><a href="/docs/message-queue/rocketmq/send-msg/">RocketMQ 源码分析-发送消息</a></li><li><a href="/docs/message-queue/rocketmq/namesrv/">RocketMQ 源码分析-NameSrv</a></li><li><a href="/docs/message-queue/rocketmq/broker/">RocketMQ 源码分析-Broker</a></li><li><a href="/docs/message-queue/rocketmq/store/">RocketMQ 源码分析-消息存储和持久化</a></li><li><a href="/docs/message-queue/rocketmq/consume-msg/">RocketMQ 源码分析-消费消息</a></li><li><a href="/docs/message-queue/rocketmq/ha/" aria-current="page">RocketMQ 源码分析-高可用 HA</a></li></ul></nav><article class="article-main"><header class="article-head"><nav class="breadcrumb" aria-label="面包屑"><a href="/">首页</a><span aria-hidden="true">/</span><a href="/docs/">归档</a><span aria-hidden="true">/</span><a href="/docs/message-queue/">消息队列</a><span aria-hidden="true">/</span><a href="/docs/message-queue/rocketmq/">RocketMQ</a><span aria-hidden="true">/</span><span aria-current="page">RocketMQ 源码分析-高可用 HA</span></nav><h1>RocketMQ 源码分析-高可用 HA</h1><p class="article-meta"><span>归档 · RocketMQ</span><span class="dot">lament-z</span><span class="dot">14 分钟</span></p></header><div class="article-body prose"><p>高可用基本是分布式系统必备特性之一，实现方案通常为主从机制。</p>
+<p>RocketMQ 的高可用就挺特别，它有主从同步但是没有主从切换，读写分离也并不彻底，
+正常情况下所有消费者都是从 master 上拉取消息，只有积压消息超过 master 物理内存的 40%时，消费者切换到 slave 上进行消费，此时其实才是“读写分离”的。当 slave 上的积压消息小于 30% 时，消费者会再次切换回 master 进行消费。</p>
+<h2 id="主从同步">主从同步</h2>
+<p>RocketMQ 的主从同步实际上就是 Broker 的主从同步，每当消息送达 Broker-Master 时，要同步到 Broker-Slave，这样一旦 Master 挂了，Consumer 可以从 Slave 拉取消息。</p>
+<p>接下来看代码，源码位置：rocketmq/store.ha 的 <code>org.apache.rocketmq.store.ha</code> 包。</p>
+<h3 id="机制概述">机制概述</h3>
+<p>Broker 主从机制的基本流程如下：</p>
+<ol>
+<li>
+<p>Step1：Master 启动并监听端口</p>
+<p>Broker-Master 启动时会监听 MessageStoreConfig.haListenPort 端口，等待 Slave 的连接。</p>
+</li>
+<li>
+<p>Step2：Slave 启动并主动连接 Master</p>
+<p>就是 Slave 主动与上一步的 Broker:haListenPort 建立链接。</p>
+</li>
+<li>
+<p>Step3：同步消息</p>
+<p>链接建立后，Slave 向 Master 发送待拉取消息的 offset，Master 根据请求返回消息给 Slave。</p>
+</li>
+<li>
+<p>Step4：保存 &#x26; 继续同步</p>
+<p>Slave 保存收到的消息后继续重复以上流程。</p>
+</li>
+</ol>
+<p>接下来我们就根据这个流程来看 HA 的代码。</p>
+<h4 id="step1">Step1</h4>
+<p>首先是 Broker-Master 启动并监听端口，这一步的入口实际上就是在<a href="https://lament-z.com/docs/message-queue/rocketmq/broker-01.html#%E5%90%AF%E5%8A%A8%E6%B5%81%E7%A8%8B">Broker-启动流程</a>中没有详细展开的 <code>BrokerStartup::createBrokerController</code> 方法里。</p>
+<p>这里我们来看一下它：</p>
+<ul>
+<li>
+<p>BrokerStartup::createBrokerController</p>
+<p>感觉 Broker 的下篇都没啥可写的了，都分散到其他章节里去了，回头重新调整一下 Broker 篇的内容。</p>
+<p>下面是设置监听端口(haListenPort)：</p>
+</li>
+</ul>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// BrokerStartup::createBrokerController</span></span>
+<span class="line"><span style="color:#6A737D">// 只看设置监听端口部分 其余均省略</span></span>
+<span class="line"><span style="color:#6A737D">// listenPort 默认值虽然是 8888，但这里直接设置成了 10911</span></span>
+<span class="line"><span style="color:#E1E4E8">nettyServerConfig.</span><span style="color:#B392F0">setListenPort</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">10911</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">// haListenPort 的逻辑值是 listenPort + 1</span></span>
+<span class="line"><span style="color:#6A737D">// 默认值是 10912，实际值算出来也是 10911 + 1 = 10912</span></span>
+<span class="line"><span style="color:#E1E4E8">messageStoreConfig.</span><span style="color:#B392F0">setHaListenPort</span><span style="color:#E1E4E8">(nettyServerConfig.</span><span style="color:#B392F0">getListenPort</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">+</span><span style="color:#79B8FF"> 1</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">// 根据角色设置 master 的 BrokerID</span></span>
+<span class="line"><span style="color:#6A737D">// BrokerID 应该自行在配置文件中设置好，master 为 0，slave > 0，多个 slave 要区分开</span></span>
+<span class="line"><span style="color:#F97583">switch</span><span style="color:#E1E4E8"> (messageStoreConfig.</span><span style="color:#B392F0">getBrokerRole</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#F97583">    case</span><span style="color:#E1E4E8"> ASYNC_MASTER</span><span style="color:#F97583">:</span></span>
+<span class="line"><span style="color:#F97583">    case</span><span style="color:#E1E4E8"> SYNC_MASTER</span><span style="color:#F97583">:</span><span style="color:#6A737D"> // Master 的 BrokerID 为 0</span></span>
+<span class="line"><span style="color:#E1E4E8">        brokerConfig.</span><span style="color:#B392F0">setBrokerId</span><span style="color:#E1E4E8">(MixAll.MASTER_ID);</span></span>
+<span class="line"><span style="color:#F97583">        break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#6A737D">    // ...</span></span>
+<span class="line"><span style="color:#E1E4E8">}                          </span></span></code></pre>
+<p>然后在 <code>BrokerController::start</code> 中找到 <code>this.messageStore.start();</code>，HA 属于存储模块，在 <code>DefaultMessageStore::start()</code> 中找到 <code>haService.start();</code>。</p>
+<aside class="admonition admonition-tip">
+<p class="admonition-title">4.x 版本</p>
+<p>注意 分布式 CommitLog，或者说 DLedger 与高可用模式不兼容</p>
+</aside>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// from DefaultMessageStore::start()</span></span>
+<span class="line"><span style="color:#F97583">if</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#E1E4E8">messageStoreConfig.</span><span style="color:#B392F0">isEnableDLegerCommitLog</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#79B8FF">    this</span><span style="color:#E1E4E8">.haService.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#79B8FF">    this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">handleScheduleMessageService</span><span style="color:#E1E4E8">(messageStoreConfig.</span><span style="color:#B392F0">getBrokerRole</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<p>然后来看主角 <code>HAService</code>。</p>
+<ul>
+<li>HAService::start</li>
+</ul>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> start</span><span style="color:#E1E4E8">() throws Exception {</span></span>
+<span class="line"><span style="color:#6A737D">    // 监听 haListenPort 端口， NIO   </span></span>
+<span class="line"><span style="color:#79B8FF">    this</span><span style="color:#E1E4E8">.acceptSocketService.</span><span style="color:#B392F0">beginAccept</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#6A737D">    // 下面三个都是服务线程， ServiceThread  </span></span>
+<span class="line"><span style="color:#79B8FF">    this</span><span style="color:#E1E4E8">.acceptSocketService.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#79B8FF">    this</span><span style="color:#E1E4E8">.groupTransferService.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#79B8FF">    this</span><span style="color:#E1E4E8">.haClient.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<p>至此，第一步的实现已经看完了，Master 在创建 BrokerController 时会设置 haListenPort 的值，存储模块启动时会启动 haService，haService 启动时会监听 haListenPort 等待 Slave 的连接。</p>
+<h4 id="step2">Step2</h4>
+<p>Slave 启动并主动连接 Master。</p>
+<p>Broker-Slave 的 BrokerID 是用户自己在配置文件里指定的，必须大于0，而且同一个 Master 如果你配置多个 slave 的话，他们的 brokerID 不能相同。</p>
+<p>启动流程就省略了，只看它连接 Master，这部分代码就在 <code>this.haClient.start();</code>。</p>
+<p><code>HAClient</code> 是服务线程，直接去看它的 <code>run</code> 方法，可以找到 <code>this.connectMaster()</code>。</p>
+<ul>
+<li>HAClient::connectMaster</li>
+</ul>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">private</span><span style="color:#F97583"> boolean</span><span style="color:#B392F0"> connectMaster</span><span style="color:#E1E4E8">() throws ClosedChannelException {</span></span>
+<span class="line"><span style="color:#F97583">    if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">null</span><span style="color:#F97583"> ==</span><span style="color:#E1E4E8"> socketChannel) { </span><span style="color:#6A737D">// sc 为空，则尝试与 master 建立连接</span></span>
+<span class="line"><span style="color:#E1E4E8">        String addr </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.masterAddress.</span><span style="color:#B392F0">get</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">        if</span><span style="color:#E1E4E8"> (addr </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#6A737D">            // 转换类型，从 String 到 InetSocketAddress</span></span>
+<span class="line"><span style="color:#E1E4E8">            SocketAddress socketAddress </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> RemotingUtil.</span><span style="color:#B392F0">string2SocketAddress</span><span style="color:#E1E4E8">(addr);</span></span>
+<span class="line"><span style="color:#F97583">            if</span><span style="color:#E1E4E8"> (socketAddress </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#6A737D">                // 连接到 master</span></span>
+<span class="line"><span style="color:#79B8FF">                this</span><span style="color:#E1E4E8">.socketChannel </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> RemotingUtil.</span><span style="color:#B392F0">connect</span><span style="color:#E1E4E8">(socketAddress);</span></span>
+<span class="line"><span style="color:#F97583">                if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.socketChannel </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#6A737D">                  // 注册 OP_READ 事件，不认识的话，你就把它理解为网络IO事件的读事件</span></span>
+<span class="line"><span style="color:#79B8FF">                    this</span><span style="color:#E1E4E8">.socketChannel.</span><span style="color:#B392F0">register</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.selector, SelectionKey.OP_READ);</span></span>
+<span class="line"><span style="color:#E1E4E8">                }</span></span>
+<span class="line"><span style="color:#E1E4E8">            }</span></span>
+<span class="line"><span style="color:#E1E4E8">        }</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.currentReportedOffset </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> HAService.this.defaultMessageStore.</span><span style="color:#B392F0">getMaxPhyOffset</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.lastWriteTimestamp </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> System.</span><span style="color:#B392F0">currentTimeMillis</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">    }</span></span>
+<span class="line"><span style="color:#F97583">    return</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.socketChannel </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<aside class="admonition admonition-tip">
+<p class="admonition-title">提示</p>
+<p>注意 master 和 slave 建立 tls 链接这部分都是 java nio，不是 netty 语境。</p>
+</aside>
+<h4 id="step3--step4">Step3 &#x26; Step4</h4>
+<p>同步消息，保存，重复以上流程。</p>
+<p>回到 <code>HAClient::run</code>：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// HAClient::run</span></span>
+<span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> run</span><span style="color:#E1E4E8">() {</span></span>
+<span class="line"><span style="color:#E1E4E8">    log.</span><span style="color:#B392F0">info</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">getServiceName</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">+</span><span style="color:#9ECBFF"> " service started"</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">    while</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">isStopped</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#F97583">        try</span><span style="color:#E1E4E8"> {   </span></span>
+<span class="line"><span style="color:#F97583">            if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">connectMaster</span><span style="color:#E1E4E8">()) { </span><span style="color:#6A737D">//step2</span></span>
+<span class="line"><span style="color:#6A737D">                // 只要 channel 还在就会进入这里</span></span>
+<span class="line"><span style="color:#F97583">                if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">isTimeToReportOffset</span><span style="color:#E1E4E8">()) { </span><span style="color:#6A737D">// 距离上次 ReportOffset 超过 5s 就为 true</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                    // Step3 中的上报 offset</span></span>
+<span class="line"><span style="color:#6A737D">                    // 向 master 上报 slave 端当前最大偏移量</span></span>
+<span class="line"><span style="color:#F97583">                    boolean</span><span style="color:#E1E4E8"> result </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">reportSlaveMaxOffset</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.currentReportedOffset);</span></span>
+<span class="line"><span style="color:#F97583">                    if</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#E1E4E8">result) {</span></span>
+<span class="line"><span style="color:#79B8FF">                        this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">closeMaster</span><span style="color:#E1E4E8">(); </span><span style="color:#6A737D">// 关闭 channel</span></span>
+<span class="line"><span style="color:#E1E4E8">                    }</span></span>
+<span class="line"><span style="color:#E1E4E8">                }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#79B8FF">                this</span><span style="color:#E1E4E8">.selector.</span><span style="color:#B392F0">select</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">1000</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                // step3 中的 master 返回消息，以及 step 4 中的保存数据</span></span>
+<span class="line"><span style="color:#6A737D">                // 这里的 ReadEvent 就是 IO 概念里的读事件</span></span>
+<span class="line"><span style="color:#6A737D">                // 也就是 slave 读取 master 根据 slaveMaxOffset 返回的待同步消息</span></span>
+<span class="line"><span style="color:#6A737D">                // 具体点说就是： 先从 channel 中读数据，一次最多读 4MB，读到数据后调用</span></span>
+<span class="line"><span style="color:#6A737D">                // dispatchReadRequest 方法，这个方法会解码读到的数据，并 append 到 slave 的 commitLog 文件中。</span></span>
+<span class="line"><span style="color:#6A737D">                // 保存消息的流程，详见持久化篇 defaultMessageStore.appendToCommitLog -> .commitLog.appendData -> mappedFile.appendMessage</span></span>
+<span class="line"><span style="color:#F97583">                boolean</span><span style="color:#E1E4E8"> ok </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">processReadEvent</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">                if</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#E1E4E8">ok) {</span></span>
+<span class="line"><span style="color:#79B8FF">                    this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">closeMaster</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">                }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                // 更新 haService.currentReportedOffset</span></span>
+<span class="line"><span style="color:#6A737D">                // 并再次上报 offset</span></span>
+<span class="line"><span style="color:#F97583">                if</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#B392F0">reportSlaveMaxOffsetPlus</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#F97583">                    continue</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">                }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">                long</span><span style="color:#E1E4E8"> interval </span><span style="color:#F97583">=</span></span>
+<span class="line"><span style="color:#E1E4E8">                    HAService.this.</span><span style="color:#B392F0">getDefaultMessageStore</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">getSystemClock</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">now</span><span style="color:#E1E4E8">()</span></span>
+<span class="line"><span style="color:#F97583">                        -</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.lastWriteTimestamp;</span></span>
+<span class="line"><span style="color:#6A737D">                // 写入间隔超过 20s，则认为链接无效，关闭 channel。        </span></span>
+<span class="line"><span style="color:#F97583">                if</span><span style="color:#E1E4E8"> (interval </span><span style="color:#F97583">></span><span style="color:#E1E4E8"> HAService.this.</span><span style="color:#B392F0">getDefaultMessageStore</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">getMessageStoreConfig</span><span style="color:#E1E4E8">()</span></span>
+<span class="line"><span style="color:#E1E4E8">                    .</span><span style="color:#B392F0">getHaHousekeepingInterval</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                    log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"HAClient, housekeeping, found this connection["</span><span style="color:#F97583"> +</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.masterAddress</span></span>
+<span class="line"><span style="color:#F97583">                        +</span><span style="color:#9ECBFF"> "] expired, "</span><span style="color:#F97583"> +</span><span style="color:#E1E4E8"> interval);</span></span>
+<span class="line"><span style="color:#79B8FF">                    this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">closeMaster</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">                    log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"HAClient, master not response some time, so close connection"</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">                }</span></span>
+<span class="line"><span style="color:#E1E4E8">            } </span><span style="color:#F97583">else</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#6A737D">                // slave 未能和 master 建立链接，则 5s 后重试</span></span>
+<span class="line"><span style="color:#6A737D">                // 利用自定义的 CountDownLatch 实现的，叫 CountDownLatch2，有兴趣可以自己去看</span></span>
+<span class="line"><span style="color:#79B8FF">                this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">waitForRunning</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">1000</span><span style="color:#F97583"> *</span><span style="color:#79B8FF"> 5</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">            }</span></span>
+<span class="line"><span style="color:#E1E4E8">        } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (Exception </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">            log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">getServiceName</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">+</span><span style="color:#9ECBFF"> " service has exception. "</span><span style="color:#E1E4E8">, e);</span></span>
+<span class="line"><span style="color:#79B8FF">            this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">waitForRunning</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">1000</span><span style="color:#F97583"> *</span><span style="color:#79B8FF"> 5</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">        }</span></span>
+<span class="line"><span style="color:#E1E4E8">    }</span></span>
+<span class="line"><span style="color:#E1E4E8">    log.</span><span style="color:#B392F0">info</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">getServiceName</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">+</span><span style="color:#9ECBFF"> " service end"</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<p>高可用流程的实现就基本看完啦，无论是之前的 netty 还是这里的 Java NIO 部分都不在讲解范围内，因此都略过啦，有兴趣可以自己去看。</p>
+<p>然后来看一下 HA 核心类。</p>
+<h3 id="haservice">HAService</h3>
+<p>HAService 就是高可用的核心实现类，它有三个内部类：<code>AcceptSocketService</code>、<code>GroupTransferService</code>、<code>HAClient</code>。它内部还维护一个 <code>HAConnection</code> 列表（<code>private final List&#x3C;HAConnection> connectionList = new LinkedList&#x3C;>();</code>）。</p>
+<p>我们挨个来看，首先是 <code>AcceptSocketService</code>:</p>
+<ul>
+<li>
+<p>AcceptSocketService</p>
+<p><code>AcceptSocketService</code> 是个服务线程，还是先看 run 方法，它的主要工作就是监听 haListenPort 端口上的 IO 事件/状态，只要满足条件就建立链接，并且创建一个 <code>HAConnection</code> 对象，并存入 <code>this.connectionList</code>。</p>
+<p>而前面提到的另一个方法 <code>AcceptSocketService::beginAccept</code>，就是为监听端口的准备工作，因此要在 <code>AcceptSocketService</code> 启动前执行。</p>
+<p>说白了，<code>AcceptSocketService</code> 就是 master 用来监听 slave 连接的实现类。</p>
+</li>
+<li>
+<p>GroupTransferService</p>
+</li>
+</ul>
+<p><code>GroupTransferService</code> 的 run 方法逻辑为每 10ms 执行一次 <code>doWaitTransfer</code> 方法。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">private</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> doWaitTransfer</span><span style="color:#E1E4E8">() {</span></span>
+<span class="line"><span style="color:#F97583">    if</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.requestsRead.</span><span style="color:#B392F0">isEmpty</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#F97583">        for</span><span style="color:#E1E4E8"> (CommitLog.GroupCommitRequest req </span><span style="color:#F97583">:</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.requestsRead) {</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">            // tansferOK 就是主从同步是否完成的标记。</span></span>
+<span class="line"><span style="color:#6A737D">            // req.getNextOffset()  是从 master 传回来的下一条新消息的 offset</span></span>
+<span class="line"><span style="color:#6A737D">            // push2SlaveMaxOffset 是 salve 目前已同步的最大 offset</span></span>
+<span class="line"><span style="color:#6A737D">            // 当 slave 上同步的 offset >= master 上新消息的起始位置，说明 salve 已经追平 master 的进度，甚至超出</span></span>
+<span class="line"><span style="color:#F97583">            boolean</span><span style="color:#E1E4E8"> transferOK </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> HAService.this.push2SlaveMaxOffset.</span><span style="color:#B392F0">get</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">>=</span><span style="color:#E1E4E8"> req.</span><span style="color:#B392F0">getNextOffset</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">            long</span><span style="color:#E1E4E8"> waitUntilWhen </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> HAService.this.defaultMessageStore.</span><span style="color:#B392F0">getSystemClock</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">now</span><span style="color:#E1E4E8">()</span></span>
+<span class="line"><span style="color:#F97583">                    +</span><span style="color:#E1E4E8"> HAService.this.defaultMessageStore.</span><span style="color:#B392F0">getMessageStoreConfig</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">getSyncFlushTimeout</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">            // 未追平时，该循环运行间隔为 1s，SyncFlushTimeout 为 5s，所以 requestsRead 中的每个 req 通常会循环5次</span></span>
+<span class="line"><span style="color:#6A737D">            // 一旦追平 or 超时都会退出循环</span></span>
+<span class="line"><span style="color:#F97583">            while</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#E1E4E8">transferOK </span><span style="color:#F97583">&#x26;&#x26;</span><span style="color:#E1E4E8"> HAService.this.defaultMessageStore.</span><span style="color:#B392F0">getSystemClock</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">now</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8"> waitUntilWhen) {</span></span>
+<span class="line"><span style="color:#79B8FF">                this</span><span style="color:#E1E4E8">.notifyTransferObject.</span><span style="color:#B392F0">waitForRunning</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">1000</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">                transferOK </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> HAService.this.push2SlaveMaxOffset.</span><span style="color:#B392F0">get</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">>=</span><span style="color:#E1E4E8"> req.</span><span style="color:#B392F0">getNextOffset</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">            }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">            if</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#E1E4E8">transferOK) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"transfer messsage to slave timeout, "</span><span style="color:#F97583"> +</span><span style="color:#E1E4E8"> req.</span><span style="color:#B392F0">getNextOffset</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">            }</span></span>
+<span class="line"><span style="color:#6A737D">            // 这里是给 producer 的返回，追平说明主从刷盘均成功；如果前面哪个循环中没有追平，则返回 Slave刷盘超时的状态</span></span>
+<span class="line"><span style="color:#E1E4E8">            req.</span><span style="color:#B392F0">wakeupCustomer</span><span style="color:#E1E4E8">(transferOK </span><span style="color:#F97583">?</span><span style="color:#E1E4E8"> PutMessageStatus.PUT_OK </span><span style="color:#F97583">:</span><span style="color:#E1E4E8"> PutMessageStatus.FLUSH_SLAVE_TIMEOUT);</span></span>
+<span class="line"><span style="color:#E1E4E8">        }</span></span>
+<span class="line"><span style="color:#6A737D">        // 将 读列表 至空</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.requestsRead </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#E1E4E8"> LinkedList&#x3C;>();</span></span>
+<span class="line"><span style="color:#E1E4E8">    }</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<p>由上述代码我们可以得出一个结论，<code>GroupTransferService</code> 的主要工作就是监视 slave 的同步状态，以便为发送消息的 producer 返回响应。</p>
+<p>然后来看一下 <code>GroupTransferService</code> 的其他内容，首先是它内部创建了俩队列，<code>requestsWrite</code> 和 <code>requestsRead</code>。这个读写队列跟前几篇讲的读写分离技巧是一样的，两个队列交换的时机是: <code>run -> waitForRunning(10) -> this.onWaitEnd();</code>。</p>
+<p>还有一个方法的逻辑要看，那就是 <code>notifyTransferSome</code>，不过 <code>GroupTransferService::notifyTransferSome</code> 只是唤醒逻辑，完整处理逻辑在主类的同名方法里：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// HAService::notifyTransferSome</span></span>
+<span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> notifyTransferSome</span><span style="color:#E1E4E8">(</span><span style="color:#F97583">final</span><span style="color:#F97583"> long</span><span style="color:#E1E4E8"> offset) {</span></span>
+<span class="line"><span style="color:#6A737D">    // 这里的 offset 参数可以直接看作 新的 push2SlaveMaxOffset 的值</span></span>
+<span class="line"><span style="color:#6A737D">    // 或者对于 value 来说就是 newValue</span></span>
+<span class="line"><span style="color:#F97583">    for</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">long</span><span style="color:#E1E4E8"> value </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.push2SlaveMaxOffset.</span><span style="color:#B392F0">get</span><span style="color:#E1E4E8">(); offset </span><span style="color:#F97583">></span><span style="color:#E1E4E8"> value; ) {</span></span>
+<span class="line"><span style="color:#6A737D">        // 更新 push2SlaveMaxOffset</span></span>
+<span class="line"><span style="color:#F97583">        boolean</span><span style="color:#E1E4E8"> ok </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.push2SlaveMaxOffset.</span><span style="color:#B392F0">compareAndSet</span><span style="color:#E1E4E8">(value, offset);</span></span>
+<span class="line"><span style="color:#F97583">        if</span><span style="color:#E1E4E8"> (ok) {</span></span>
+<span class="line"><span style="color:#6A737D">            // 唤醒 GroupTransferService</span></span>
+<span class="line"><span style="color:#79B8FF">            this</span><span style="color:#E1E4E8">.groupTransferService.</span><span style="color:#B392F0">notifyTransferSome</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">            break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">        } </span><span style="color:#F97583">else</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#E1E4E8">            value </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.push2SlaveMaxOffset.</span><span style="color:#B392F0">get</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">        }</span></span>
+<span class="line"><span style="color:#E1E4E8">    }</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<p>这个方法的调用时机时机是 master 收到 slave 的拉取请求后，细节后面会讲。</p>
+<ul>
+<li>HAClient</li>
+</ul>
+<p><code>HAClient</code> 就要复杂一些，这个类 master/slave 都会用到。它主要负责处理各种业务逻辑。 比如前面我们过流程的时候提到的连接 master 就是它的 <code>connectMaster</code> 方法。</p>
+<p>这阅读部分代码需要注意一点，以 <code>connectMaster</code> 方法为例，很明显这个方法就是给 slave 用的，但实际上 master 也会进入这个方法。</p>
+<p><code>HAClient</code> 的核心方法在前面分析流程的时候已经解释的差不多了，只不过因为大部分都是 IO 代码，没有单独贴出来。</p>
+<p>这里简单说说其他没出现过的方法。</p>
+<p><code>HAClient::updateMasterAddress</code>，这个顾名思义，更新 Master 地址，发生在  slave 的 masterAddress 为空，或者收到新地址时。</p>
+<p><code>HAClient::reallocateByteBuffer</code> 和 <code>HAClient::swapByteBuffer</code> 两个方法合起来实现了 <code>byteBufferRead</code> 的读写状态切换功能，这俩方法就相当于是手动实现了一遍 <code> this.byteBufferRead.flip();</code> 。 这个也是 IO 的内容，给看不懂的小伙伴简单解释下，在这里数据都是加密的数据流的形式，你可以把他想成一个长度未知的一维数组，里面存储的都是加密(encode)后的数据，数据此时就像水管里的水流，（读事件）读数据的时候要么是读到没数据为止，要么是读固定长度，这个过程你就可以想成一个指向数组下标的指针在不断移动，读到哪就指到哪；而当你要切换到写状态时，你肯定是要把数据从头开始写，也就是下标 0 的位置，但是你指针现在在读的位置。<code>byteBuffer::flip()</code> 就是帮你把下标置换回 0，详细说明可以看它的注释，解释的很好，还给了用例。由于本文跳过了关于 netty 和 IO 部分的代码，实际上前面几篇中 netty 部分都是用 <code>flip()</code> 的。对 IO 不熟悉的小伙伴强烈建议跟着 netty 文档动手写一遍文档里所有的 demo，这样什么 handle、encode/decode、粘包处理等等常见问题都会有清晰的认识 。</p>
+<h3 id="haconnection">HAConnection</h3>
+<p>这个类就是用来管理连接和网络 IO 读写的类，他有俩内部类，<code>ReadSocketService</code> 和 <code>WriteSocketService</code>，这俩 Service 也是服务线程。</p>
+<p><code>HAConnection</code> 的构造方法其实就是创建一个“链接:connection”，并同时为该“链接”创建读写两个线程。 其实就是把 slave 与 master 进行网络通讯的 socketChannel 封装成了一个链接对象。</p>
+<p>然后来看它的俩属性，<code>slaveRequestOffset</code> 属性就是 slave 要请求的 offset，默认值 -1，代表拉取还未开始，请求行为会直接放弃，0 代表按照 slave 当前的 maxOffset 拉取，其余情况就是按它的真实值拉取。</p>
+<p><code>slaveAckOffset</code>，slave 向 master 反馈已同步的偏移量。这个值就是 <code>HAService::notifyTransferSome</code> 方法的入参。</p>
+<p>了解以上他们的含义后，分析读写线程的业务逻辑就比较简单了，二者实际上非常相似，基本流程都是先 encode 数据，然后调用 <code>ReadSocketService::processReadEvent / WriteSocketService::transferData</code> 完成网络传输（包括粘包处理等)，传输完成后进行 decode，如果有其他逻辑则执行。最终释放各种资源，并销毁线程。</p>
+<h2 id="主从切换">主从切换</h2>
+<p>主从切换/读写分离的大致逻辑就不再重复了，这里直接来看这部分逻辑是如何实现的。</p>
+<p>首先来看，Consumer 如何找到具体的 Broker 的，前面在消费篇里提过，Consumer 根据 <code>MessageQueue</code> 去确定 Broker。这里我们更进一步，去看之前没继续展开的调用链。</p>
+<p>通过消费篇我们知道，负责从 broker 拉取消息的是 <code>DefaultMQPushConsumerImpl::pullMessage</code> 方法，该方法最终是通过调用 <code>this.pullAPIWrapper.pullKernelImpl(...)</code> 来完成消息拉取的，而这个方法里第一步就是根据 <code>MessageQueue</code> 找 Broker:</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// mq 参数的类型就是 MessageQueue</span></span>
+<span class="line"><span style="color:#E1E4E8">FindBrokerResult findBrokerResult </span><span style="color:#F97583">=</span></span>
+<span class="line"><span style="color:#79B8FF">         this</span><span style="color:#E1E4E8">.mQClientFactory.</span><span style="color:#B392F0">findBrokerAddressInSubscribe</span><span style="color:#E1E4E8">(mq.</span><span style="color:#B392F0">getBrokerName</span><span style="color:#E1E4E8">(),</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">recalculatePullFromWhichNode</span><span style="color:#E1E4E8">(mq), </span><span style="color:#79B8FF">false</span><span style="color:#E1E4E8">);</span></span></code></pre>
+<p>我们要找到俩方法都在这里了，一个是 <code>findBrokerAddressInSubscribe</code>，一个是 <code>recalculatePullFromWhichNode</code>。</p>
+<p><code>findBrokerAddressInSubscribe</code> 方法的功能就是根据 BrokerName 和 BrokerID 找到对应的 BrokerAddress，然后把相关信息塞进 <code>FindBrokerResult</code> 对象中并返回。</p>
+<p>BrokerName 的值来自 <code>mq.getBrokerName</code>，这个没啥可说的，主要看 brokerID，也就是 <code>this.recalculatePullFromWhichNode(mq)</code>。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> long</span><span style="color:#B392F0"> recalculatePullFromWhichNode</span><span style="color:#E1E4E8">(</span><span style="color:#F97583">final</span><span style="color:#E1E4E8"> MessageQueue mq) {</span></span>
+<span class="line"><span style="color:#6A737D">     // 这个不用看，这是用户指定</span></span>
+<span class="line"><span style="color:#F97583">     if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">isConnectBrokerByUser</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#F97583">         return</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.defaultBrokerId;</span></span>
+<span class="line"><span style="color:#E1E4E8">     }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">     // 主从是否要切换就取决于 suggest</span></span>
+<span class="line"><span style="color:#E1E4E8">     AtomicLong suggest </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.pullFromWhichNodeTable.</span><span style="color:#B392F0">get</span><span style="color:#E1E4E8">(mq);</span></span>
+<span class="line"><span style="color:#F97583">     if</span><span style="color:#E1E4E8"> (suggest </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#F97583">         return</span><span style="color:#E1E4E8"> suggest.</span><span style="color:#B392F0">get</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">     }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">     // 默认只访问 master  </span></span>
+<span class="line"><span style="color:#F97583">     return</span><span style="color:#E1E4E8"> MixAll.MASTER_ID;</span></span>
+<span class="line"><span style="color:#E1E4E8"> }</span></span></code></pre>
+<p>从代码中我们可以看出，Consumer 是否切换 broker 就取决于 suggest 的值，(pullFromWhichNodeTable 中以 MessageQueue 为 key，suggest 为 value)。那么 suggest 的值是哪来的，在 <code>processPullResult</code> 中 <code>this.updatePullFromWhichNode(mq, pullResultExt.getSuggestWhichBrokerId());</code> 这一步。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">//updatePullFromWhichNode</span></span>
+<span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> updatePullFromWhichNode</span><span style="color:#E1E4E8">(</span><span style="color:#F97583">final</span><span style="color:#E1E4E8"> MessageQueue mq, </span><span style="color:#F97583">final</span><span style="color:#F97583"> long</span><span style="color:#E1E4E8"> brokerId) {</span></span>
+<span class="line"><span style="color:#E1E4E8">     AtomicLong suggest </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.pullFromWhichNodeTable.</span><span style="color:#B392F0">get</span><span style="color:#E1E4E8">(mq);</span></span>
+<span class="line"><span style="color:#F97583">     if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">null</span><span style="color:#F97583"> ==</span><span style="color:#E1E4E8"> suggest) { </span><span style="color:#6A737D">// 为空则创建，相当于初始化</span></span>
+<span class="line"><span style="color:#79B8FF">         this</span><span style="color:#E1E4E8">.pullFromWhichNodeTable.</span><span style="color:#B392F0">put</span><span style="color:#E1E4E8">(mq, </span><span style="color:#F97583">new</span><span style="color:#B392F0"> AtomicLong</span><span style="color:#E1E4E8">(brokerId));</span></span>
+<span class="line"><span style="color:#E1E4E8">     } </span><span style="color:#F97583">else</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#6A737D">         // 非空则 update BrokerID</span></span>
+<span class="line"><span style="color:#E1E4E8">         suggest.</span><span style="color:#B392F0">set</span><span style="color:#E1E4E8">(brokerId);</span></span>
+<span class="line"><span style="color:#E1E4E8">     }</span></span>
+<span class="line"><span style="color:#E1E4E8"> }</span></span>
+<span class="line"></span></code></pre>
+<p>也就是说 suggest 是由 Broker 反馈给 Consumer 的。那么我们去 Broker 看 suggest 如何生成。</p>
+<p>前文提到了，大于 40% 时由主切从，小于 30% 由从切主，先来看这个值的初始化：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// BrokerStartup.class</span></span>
+<span class="line"><span style="color:#6A737D">// 物理内存最大占比， 40 就是 40%，Slave 是 30%</span></span>
+<span class="line"><span style="color:#6A737D">// master 40% 是切换 slave 的阈值</span></span>
+<span class="line"><span style="color:#6A737D">// slave 30% 是切回 master 的阈值</span></span>
+<span class="line"><span style="color:#F97583">if</span><span style="color:#E1E4E8"> (BrokerRole.SLAVE </span><span style="color:#F97583">==</span><span style="color:#E1E4E8"> messageStoreConfig.</span><span style="color:#B392F0">getBrokerRole</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#F97583">    int</span><span style="color:#E1E4E8"> ratio </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> messageStoreConfig.</span><span style="color:#B392F0">getAccessMessageInMemoryMaxRatio</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">-</span><span style="color:#79B8FF"> 10</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">    messageStoreConfig.</span><span style="color:#B392F0">setAccessMessageInMemoryMaxRatio</span><span style="color:#E1E4E8">(ratio);</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<p>然后来看:</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// DefaultMessageStore::getMessage  </span></span>
+<span class="line"><span style="color:#F97583">long</span><span style="color:#E1E4E8"> diff </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> maxOffsetPy </span><span style="color:#F97583">-</span><span style="color:#E1E4E8"> maxPhyOffsetPulling;</span></span>
+<span class="line"><span style="color:#F97583">long</span><span style="color:#E1E4E8"> memory </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">long</span><span style="color:#E1E4E8">) (StoreUtil.TOTAL_PHYSICAL_MEMORY_SIZE</span></span>
+<span class="line"><span style="color:#F97583">   *</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.messageStoreConfig.</span><span style="color:#B392F0">getAccessMessageInMemoryMaxRatio</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">/</span><span style="color:#79B8FF"> 100.0</span><span style="color:#E1E4E8">));</span></span>
+<span class="line"><span style="color:#6A737D">// 这里决定是否主从切换</span></span>
+<span class="line"><span style="color:#E1E4E8">getResult.</span><span style="color:#B392F0">setSuggestPullingFromSlave</span><span style="color:#E1E4E8">(diff </span><span style="color:#F97583">></span><span style="color:#E1E4E8"> memory);</span></span>
+<span class="line"></span></code></pre>
+<p>之后在 <code>PullMessageProcessor::processRequest</code> 中设置 consumer 拿到的 brokerID，如下：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// DefaultMessageStore::getMessage 就在这段代码前调用</span></span>
+<span class="line"><span style="color:#6A737D">// 根据 suggest 设置 brokerID</span></span>
+<span class="line"><span style="color:#F97583">if</span><span style="color:#E1E4E8"> (getMessageResult.</span><span style="color:#B392F0">isSuggestPullingFromSlave</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#E1E4E8">    responseHeader.</span><span style="color:#B392F0">setSuggestWhichBrokerId</span><span style="color:#E1E4E8">(subscriptionGroupConfig.</span><span style="color:#B392F0">getWhichBrokerWhenConsumeSlowly</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">} </span><span style="color:#F97583">else</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#E1E4E8">    responseHeader.</span><span style="color:#B392F0">setSuggestWhichBrokerId</span><span style="color:#E1E4E8">(MixAll.MASTER_ID);</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<p>对 <code>PullMessageProcessor::processRequest</code> 做个简单说明，<code>PullMessageProcessor</code> 可以简单看作负责处理请求的类，<code>processRequest</code> 就是处理请求的方法。</p>
+<h2 id="元数据同步">元数据同步</h2>
+<aside class="admonition admonition-note">
+<p class="admonition-title">笔记</p>
+<p>本章节目录结构来自《RocketMQ 技术内幕》。</p>
+</aside>
+<p>这里所说的元数据指的是，Broker 中存储的 topic、消费组、消费进度等信息。</p>
+<p>前两个大章节介绍了 HA 的主从同步和主从切换，除了以上功能外，master 宕机时，虽然无法写入消息，但是消费短期内是不受影响的，consumer 依然可以从 slave 上进行消费。master 恢复后，slave 可以把“元数据”，比如集群模式的消费进度，主动同步回 master。</p>
+<h3 id="slave-自动同步元数据">Slave 自动同步元数据</h3>
+<p>这个同步是单向的，只会是 slave 向 master 同步数据，这就是 broker 篇启动流程中的 <code>BrokerController::handleSlaveSynchronize</code> 方法。</p>
+<p>实现方式就是通过定时任务，每 10s 与 master 同步一次数据。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">private</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> handleSlaveSynchronize</span><span style="color:#E1E4E8">(BrokerRole role) {</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (role </span><span style="color:#F97583">==</span><span style="color:#E1E4E8"> BrokerRole.SLAVE) {</span></span>
+<span class="line"><span style="color:#F97583">          if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">null</span><span style="color:#F97583"> !=</span><span style="color:#E1E4E8"> slaveSyncFuture) {</span></span>
+<span class="line"><span style="color:#E1E4E8">              slaveSyncFuture.</span><span style="color:#B392F0">cancel</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">false</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">          }</span></span>
+<span class="line"><span style="color:#79B8FF">          this</span><span style="color:#E1E4E8">.slaveSynchronize.</span><span style="color:#B392F0">setMasterAddr</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">null</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">          slaveSyncFuture </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.scheduledExecutorService.</span><span style="color:#B392F0">scheduleAtFixedRate</span><span style="color:#E1E4E8">(</span><span style="color:#F97583">new</span><span style="color:#B392F0"> Runnable</span><span style="color:#E1E4E8">() {</span></span>
+<span class="line"><span style="color:#E1E4E8">              @</span><span style="color:#F97583">Override</span></span>
+<span class="line"><span style="color:#F97583">              public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> run</span><span style="color:#E1E4E8">() {</span></span>
+<span class="line"><span style="color:#F97583">                  try</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#6A737D">                      // 同步</span></span>
+<span class="line"><span style="color:#E1E4E8">                      BrokerController.this.slaveSynchronize.</span><span style="color:#B392F0">syncAll</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">                  }</span></span>
+<span class="line"><span style="color:#F97583">                  catch</span><span style="color:#E1E4E8"> (Throwable </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                      log.</span><span style="color:#B392F0">error</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"ScheduledTask SlaveSynchronize syncAll error."</span><span style="color:#E1E4E8">, e);</span></span>
+<span class="line"><span style="color:#E1E4E8">                  }</span></span>
+<span class="line"><span style="color:#E1E4E8">              }</span></span>
+<span class="line"><span style="color:#E1E4E8">          }, </span><span style="color:#79B8FF">1000</span><span style="color:#F97583"> *</span><span style="color:#79B8FF"> 3</span><span style="color:#E1E4E8">, </span><span style="color:#79B8FF">1000</span><span style="color:#F97583"> *</span><span style="color:#79B8FF"> 10</span><span style="color:#E1E4E8">, TimeUnit.MILLISECONDS);</span></span>
+<span class="line"><span style="color:#E1E4E8">      } </span><span style="color:#F97583">else</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#6A737D">          //handle the slave synchronise</span></span>
+<span class="line"><span style="color:#F97583">          if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">null</span><span style="color:#F97583"> !=</span><span style="color:#E1E4E8"> slaveSyncFuture) {</span></span>
+<span class="line"><span style="color:#E1E4E8">              slaveSyncFuture.</span><span style="color:#B392F0">cancel</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">false</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">          }</span></span>
+<span class="line"><span style="color:#79B8FF">          this</span><span style="color:#E1E4E8">.slaveSynchronize.</span><span style="color:#B392F0">setMasterAddr</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">null</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span></code></pre>
+<p>具体同步哪些数据可以可根据代码自行查看：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> syncAll</span><span style="color:#E1E4E8">() {</span></span>
+<span class="line"><span style="color:#79B8FF">    this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">syncTopicConfig</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#79B8FF">    this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">syncConsumerOffset</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#79B8FF">    this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">syncDelayOffset</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#79B8FF">    this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">syncSubscriptionGroupConfig</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<h3 id="消费进度同步">消费进度同步</h3>
+<p>由于消费进度变化很快，只靠 10s 一次的同步显然有点慢，因此还有另外一种方式，就是通过 consumer 发来的 pullMessage 请求，如果其中包含的消费进度的信息，就直接拿来更新本地消费进度。</p>
+<p>这部分代码也在 <code>PullMessageProcessor::processRequest</code>，感兴趣自行查看。</p>
+<h2 id="总结">总结</h2>
+<p>高可用也写完啦，撒花 :)</p>
+<p>关于 RocketMQ 的文章至此也就暂时告一段落啦，后续会重新调整一下 Broker 篇的内容，以及纠错等等。</p>
+<p>消息轨迹、ACL 啥的就不更啦。</p>
+<p>未来关于 RocketMQ 的文章大概就是找个合适的时间把 5.0 的内容放上来。</p></div><footer class="article-foot"><nav class="pager" aria-label="上一篇 / 下一篇"><a href="/docs/message-queue/rocketmq/consume-msg/"><span class="pager__label">上一篇</span><span class="pager__title">RocketMQ 源码分析-消费消息</span></a><span></span></nav><p class="copyright">本文版权归 lament-z 所有，转载请注明出处。 · https://blog.lament-z.com</p></footer></article><nav class="toc" data-toc aria-label="文章目录"><p class="toc__label">目录</p><ol><li class="depth-2"><a href="#主从同步" data-toc-link="主从同步">主从同步</a></li><li class="depth-3"><a href="#机制概述" data-toc-link="机制概述">机制概述</a></li><li class="depth-3"><a href="#haservice" data-toc-link="haservice">HAService</a></li><li class="depth-3"><a href="#haconnection" data-toc-link="haconnection">HAConnection</a></li><li class="depth-2"><a href="#主从切换" data-toc-link="主从切换">主从切换</a></li><li class="depth-2"><a href="#元数据同步" data-toc-link="元数据同步">元数据同步</a></li><li class="depth-3"><a href="#slave-自动同步元数据" data-toc-link="slave-自动同步元数据">Slave 自动同步元数据</a></li><li class="depth-3"><a href="#消费进度同步" data-toc-link="消费进度同步">消费进度同步</a></li><li class="depth-2"><a href="#总结" data-toc-link="总结">总结</a></li></ol></nav><script type="module">var e=document.querySelector(`[data-toc]`),t=Array.from(document.querySelectorAll(`[data-toc-link]`));if(e&&t.length>0){let e=t.map(e=>document.getElementById(e.dataset.tocLink??``)).filter(e=>!!e),n=e=>{for(let n of t)n.classList.toggle(`is-active`,n.dataset.tocLink===e)},r=0,i=()=>{r=0;let t=e[0]?.id??``;for(let n of e)n.getBoundingClientRect().top<=200&&(t=n.id);n(t)},a=()=>{r||=window.requestAnimationFrame(i)};window.addEventListener(`scroll`,a,{passive:!0}),window.addEventListener(`resize`,a),i()}</script></div></div></main><footer class="site-footer"><div class="frame site-footer__inner"><div><p class="site-footer__mark">鲸鱼气球 · Whale Balloon</p><p class="site-footer__tagline">Cast a cold eye, on life, on death. Horseman, pass by.</p></div><nav class="site-footer__links" aria-label="页脚导航"><a href="/blog/">Blog</a><a href="/docs/">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><a href="https://lament-z.com" rel="me">Studio</a><a href="mailto:lament.wy@gmail.com">Email</a></nav><p class="site-footer__legal">© 2023–2026 lament<br>MIT · Built with Astro</p></div></footer><script type="module">var e=document.documentElement,t=document.querySelector(`[data-theme-toggle]`),n=()=>{if(!t)return;let n=e.dataset.theme===`dark`;t.setAttribute(`aria-pressed`,String(n)),t.setAttribute(`aria-label`,n?`切换到浅色模式`:`切换到深色模式`)};t?.addEventListener(`click`,()=>{let t=e.dataset.theme===`dark`?`light`:`dark`;e.dataset.theme=t;try{localStorage.setItem(`theme`,t)}catch{}n()}),n(),document.querySelectorAll(`.prose pre`).forEach(e=>{let t=document.createElement(`button`);t.type=`button`,t.className=`copy-code`,t.textContent=`copy`,t.addEventListener(`click`,async()=>{let n=e.querySelector(`code`)?.innerText??``;try{await navigator.clipboard.writeText(n),t.textContent=`copied`,window.setTimeout(()=>{t.textContent=`copy`},1600)}catch{t.textContent=`failed`}}),e.appendChild(t)});</script></body></html>

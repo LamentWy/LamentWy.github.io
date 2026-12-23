@@ -1,0 +1,136 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>1BRC 挑战 - IO · 鲸鱼气球</title><meta name="description" content="测试本地磁盘顺序读的性能边界，讨论 IO 对整体耗时的影响。"><link rel="canonical" href="https://blog.lament-z.com/blog/1brc-IO/"><link rel="icon" href="/favicon.ico" sizes="any"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="sitemap" href="/sitemap-index.xml"><meta name="theme-color" content="#f4f6f6" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0a141a" media="(prefers-color-scheme: dark)"><meta property="og:site_name" content="鲸鱼气球"><meta property="og:type" content="article"><meta property="og:title" content="1BRC 挑战 - IO · 鲸鱼气球"><meta property="og:description" content="测试本地磁盘顺序读的性能边界，讨论 IO 对整体耗时的影响。"><meta property="og:url" content="https://blog.lament-z.com/blog/1brc-IO/"><meta property="og:image" content="https://blog.lament-z.com/whale-balloon.jpg"><meta name="twitter:card" content="summary_large_image"><script>
+      (() => {
+        try {
+          const saved = localStorage.getItem("theme");
+          const preferred = window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light";
+          document.documentElement.dataset.theme = saved || preferred;
+        } catch {
+          document.documentElement.dataset.theme = "light";
+        }
+      })();
+    </script><script async src="https://www.googletagmanager.com/gtag/js?id=G-B47LPLXBQP"></script><script>(function(){const id = "G-B47LPLXBQP";
+
+            window.dataLayer = window.dataLayer || [];
+            function gtag() {
+              window.dataLayer.push(arguments);
+            }
+            gtag("js", new Date());
+            gtag("config", id);
+          })();</script><link rel="stylesheet" href="/_astro/Base.F3P7aTkZ.css"></head><body><a class="skip-link" href="#main">跳到正文</a><header class="site-header"><div class="frame site-header__inner"><a class="brand" href="/" aria-label="鲸鱼气球 首页"><span class="brand__mark">鲸鱼气球</span><span class="brand__latin">Whale Balloon</span></a><nav class="site-nav" aria-label="主导航"><a href="/blog/" aria-current="true">Blog</a><a href="/docs/">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="切换深色模式"><svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"></path></svg><svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg></button></nav></div></header><main id="main" class="main"><div class="frame"><div class="article-shell"><article class="article-main"><header class="article-head"><nav class="breadcrumb" aria-label="面包屑"><a href="/">首页</a><span aria-hidden="true">/</span><a href="/blog/">Blog</a><span aria-hidden="true">/</span><span aria-current="page">1BRC 挑战 - IO</span></nav><h1>1BRC 挑战 - IO</h1><p class="article-meta"><span>随笔</span><span class="dot">lament-z</span><span class="dot">6 分钟</span></p></header><div class="article-body prose"><p>其实应该叫关于我本地磁盘的顺序读的一些测试，测试内容设计的并不是很严谨，不过能说明问题。</p>
+<p>本文的代码在<a href="https://github.com/LamentWy/solution-4-1brc">仓库</a>的 1brc-benchmark 目录中。</p>
+<h2 id="准备工作">准备工作</h2>
+<ol>
+<li>创建文件</li>
+</ol>
+<p>运行 <code>CreateFile</code> 的 main 方法即可，一共会在 <code>./files</code> 目录创建4个文件，总大小不超过 2GB。</p>
+<ol start="2">
+<li>检查 JMH 能否正常运行</li>
+</ol>
+<p>你可以自己写个简单的 JMH 测试开能否正常运行，懒得写也可以去 JMH 官方提供的 <a href="https://github.com/openjdk/jmh/tree/master/jmh-samples">Demo</a> 那边复制一个。</p>
+<p>如果遇到那什么 <code>XXList not found</code> 还是啥的错误，说明 jmh 的注解没有正常运行，因此没能自动生成那个文件，你要做的就是翻翻你的 ide 的设置里面，找到 <code>Annotation processor</code> 或者 <code>compiler</code>，找到并启用编译时的注解处理。</p>
+<p>如果依然没有解决问题，请把 ide 中你自己指定的 Gradle 切换为 ide 默认的。</p>
+<h2 id="测试简介">测试简介</h2>
+<p>运行测试的方法也很简单，就是执行每个文件的 main 方法即可，无需安装相关插件。</p>
+<h3 id="readspeedbenchmark">ReadSpeedBenchmark</h3>
+<p>对比 MappedByteBuffer 和 FileChannel 顺序读取速度，目标文件大小 1GB，一次读 4kb。</p>
+<p>FileChannelRead_4k 就是每次从文件中读 4kb；</p>
+<p>mappedFileRead_4k 是直接映射完整文件，并且每次测试时会先 load，之后每次从 buffer 中读取 4KB；</p>
+<p>mappedFileRead_WithLoad_4k 也是直接映射完整文件，但不提前 load，也是每次读 4kb。</p>
+<ul>
+<li>
+<p>result</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span>Benchmark                                      Mode  Cnt    Score    Error  Units</span></span>
+<span class="line"><span>ReadSpeedBenchmark.FileChannelRead_4k          avgt    5  822.790 ± 75.768  ms/op</span></span>
+<span class="line"><span>ReadSpeedBenchmark.mappedFileRead_4k           avgt    5  481.891 ± 36.424  ms/op</span></span>
+<span class="line"><span>ReadSpeedBenchmark.mappedFileRead_WithLoad_4k  avgt    5  456.414 ± 32.878  ms/op</span></span></code></pre>
+<p>可以看到 <code>FileChannelRead_4k</code> 很慢，这是因为我们的数据块太小了，才 4kb，26 万多次才能读完，与下面相比能明显看到频繁切换 context 和多次拷贝带来的消耗，后续的测试中这一点更明显。</p>
+<p>而 MappedByteBuffer 虽然从结果上看似乎提前 load 并没有带来优势，但这个并不是绝对的，哪怕在我的机器上反复运行该测试，这俩耗时可能都会反过来。</p>
+<p>不过这里测试的重点不是 <code>MappedByteBuffer</code> 提前 load 是否有优势，而是在我机器上，在 1BRC 场景下，二者没啥太大区别。</p>
+</li>
+</ul>
+<h3 id="mbbreaddiffsizebenchmark">MBBReadDiffSizeBenchmark</h3>
+<p>这个测试就是简单的测试一下 MappedByteBuffer 读取不同大小文件时的速度。</p>
+<p>这个测试明显偷懒了，被测试文件大小的跨度有点大，有兴趣可以自行添加更多文件大小。</p>
+<ul>
+<li>
+<p>result</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span>MBBReadDiffSizeBenchmark.mfRead_128MB  avgt    3   63.555 ± 28.550  ms/op</span></span>
+<span class="line"><span>MBBReadDiffSizeBenchmark.mfRead_1MB    avgt    3    0.582 ±  0.088  ms/op</span></span>
+<span class="line"><span>MBBReadDiffSizeBenchmark.mfRead_512MB  avgt    3  255.717 ± 33.856  ms/op</span></span></code></pre>
+<p>为了方便比较，我们对结果进行一下转换。</p>
+<p>1MB 的读取速度 1.72 MB/ms ｜ 1/0.58；</p>
+<p>128MB 的读取速度 2.03 MB/ms ｜ 128/63；</p>
+<p>512MB 的读取速度 2.00 MB/ms ｜ 512/255；</p>
+<p>可以看到这就是很多地方说的 MappedByteBuffer 适合大文件的读写，当然我们这里只测试了读，而且设计的不太科学。</p>
+<p>顺便说一句，MappedByteBuffer 这个所谓的“适合大文件”的读写其实也并不绝对，一定要根据实际情况去做验证测试，而且它有 <code>Integer.MaxValue</code> 这个限制，这个限制存在已久，就比如<a href="https://bugs.openjdk.org/browse/JDK-6347833">JDK-6347833</a>，Java 并不打算去改他，1BRC 这个文件才 13GB，按 8 核分一下每个核也就处理 1.6GB，再大就要用别的了。</p>
+</li>
+</ul>
+<h3 id="filechannelreadbenchmark">FileChannelReadBenchmark</h3>
+<p>目标文件 1GB，以不同数据块大小进行读取。</p>
+<p>嫌测试慢可以把 32 KB 以下的方法都注释掉。</p>
+<ul>
+<li>
+<p>result</p>
+<p>该结果仅供参考，不同情况下测试结果会有出入。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span>Benchmark                                      Mode  Cnt     Score      Error  Units</span></span>
+<span class="line"><span>FileChannelReadBenchmark.FileChannelRead_1kb   avgt    3  2868.184 ± 3317.082  ms/op</span></span>
+<span class="line"><span>FileChannelReadBenchmark.FileChannelRead_1mb   avgt    3   245.871 ±  149.714  ms/op</span></span>
+<span class="line"><span>FileChannelReadBenchmark.FileChannelRead_2kb   avgt    3  1373.387 ±  165.363  ms/op</span></span>
+<span class="line"><span>FileChannelReadBenchmark.FileChannelRead_2mb   avgt    3   257.460 ±  240.522  ms/op</span></span>
+<span class="line"><span>FileChannelReadBenchmark.FileChannelRead_32kb  avgt    3   274.294 ±  227.031  ms/op</span></span>
+<span class="line"><span>FileChannelReadBenchmark.FileChannelRead_32mb  avgt    3   311.100 ±   71.928  ms/op</span></span>
+<span class="line"><span>FileChannelReadBenchmark.FileChannelRead_4kb   avgt    3   802.166 ±  716.383  ms/op</span></span>
+<span class="line"><span>FileChannelReadBenchmark.FileChannelRead_4mb   avgt    3   276.631 ±  300.579  ms/op</span></span>
+<span class="line"><span>FileChannelReadBenchmark.FileChannelRead_64kb  avgt    3   243.696 ±   23.903  ms/op</span></span>
+<span class="line"><span>FileChannelReadBenchmark.FileChannelRead_64mb  avgt    3   390.312 ±  322.808  ms/op</span></span>
+<span class="line"><span>FileChannelReadBenchmark.FileChannelRead_odd1  avgt    3   248.613 ±  189.748  ms/op</span></span>
+<span class="line"><span>FileChannelReadBenchmark.FileChannelRead_odd2  avgt    3   244.240 ±   72.118  ms/op</span></span></code></pre>
+<p>odd1 = 1mb - 1b | odd2 = 1mb - 4k</p>
+<p>在我机器上 32kb ～ 32mb 这个区间读取速度都很不错，奇数块会带来一定的性能损失，但是正常情况下影响不大。</p>
+</li>
+</ul>
+<h3 id="mappedbufferreadbenchmark">MappedBufferReadBenchmark</h3>
+<p>同前一个测试，只不过换成 <code>MappedByteBuffer</code>。</p>
+<p>目标文件依然是直接映射，没有提前 load，以不同大小 buffer 从 MappedByteBuffer 中读取。</p>
+<p>其实这个测试意义不大，毕竟只要循环次数不要出现数量级的差距（比如一次只读 1b），那么测试结果应该都是一个均值，根据第一个测试的结果来看，应该就是 500ms 上下波动。</p>
+<ul>
+<li>
+<p>result</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span>Benchmark                               Mode  Cnt    Score     Error  Units</span></span>
+<span class="line"><span>MappedBufferReadBenchmark.mfRead_128mb  avgt    3  569.466 ±  66.756  ms/op</span></span>
+<span class="line"><span>MappedBufferReadBenchmark.mfRead_1kb    avgt    3  480.408 ± 156.885  ms/op</span></span>
+<span class="line"><span>MappedBufferReadBenchmark.mfRead_1mb    avgt    3  499.358 ±  32.810  ms/op</span></span>
+<span class="line"><span>MappedBufferReadBenchmark.mfRead_2kb    avgt    3  479.836 ± 273.726  ms/op</span></span>
+<span class="line"><span>MappedBufferReadBenchmark.mfRead_2mb    avgt    3  524.473 ± 141.532  ms/op</span></span>
+<span class="line"><span>MappedBufferReadBenchmark.mfRead_32kb   avgt    3  495.311 ± 440.596  ms/op</span></span>
+<span class="line"><span>MappedBufferReadBenchmark.mfRead_32mb   avgt    3  566.165 ± 156.340  ms/op</span></span>
+<span class="line"><span>MappedBufferReadBenchmark.mfRead_4kb    avgt    3  507.535 ± 559.356  ms/op</span></span>
+<span class="line"><span>MappedBufferReadBenchmark.mfRead_4mb    avgt    3  523.195 ± 207.555  ms/op</span></span>
+<span class="line"><span>MappedBufferReadBenchmark.mfRead_512mb  avgt    3  569.649 ±  58.999  ms/op</span></span>
+<span class="line"><span>MappedBufferReadBenchmark.mfRead_64kb   avgt    3  492.300 ± 217.908  ms/op</span></span>
+<span class="line"><span>MappedBufferReadBenchmark.mfRead_64mb   avgt    3  601.457 ± 465.398  ms/op</span></span>
+<span class="line"><span>MappedBufferReadBenchmark.mfRead_odd1   avgt    3  520.109 ± 252.120  ms/op</span></span>
+<span class="line"><span>MappedBufferReadBenchmark.mfRead_odd2   avgt    3  517.124 ± 751.281  ms/op</span></span></code></pre>
+<p>从结果可以看到基本符合预期，如果后台程序全部关关掉，然后打开 mac 的高性能模式的话，这些数据应该会整体快一丢丢，并且误差值没那么大。</p>
+<p>可以看到 <code>MappedByteBuffer</code> 不会有 <code>FileChannel</code> 那种波动性，它的波动来自于自动载入数据（本质就是写缓存页），不严谨的说就是页错误次数的多少。</p>
+<p>不过至此可以得出一个结论，在我的机器上，只要数据块控制在 32MB 左右，用 <code>FileChannel</code> 快大概 30%。</p>
+</li>
+</ul>
+<h2 id="补充说明">补充说明</h2>
+<p>由于不相关，所以没有列出 <code>MappedByteBuffer</code> 已加载后的读取速度测试，那个相当快了，基本都是 100ms 以内。</p>
+<p>使用 jmh 测试 <code>MappedByteBuffer</code> 时有挺多的坑的，注意 <code>setup</code>、<code>tearDown</code>和对应的 <code>Level</code>，不然你的测试结果可能会很诡异。</p>
+<p><code>MappedByteBuffer</code> 的释放很麻烦，<code>tearDown</code>中的代码并不适用于正常情况，通常情况下释放这玩意的方式是利用反射来调用 <code>sun.misc.Cleaner#clean</code> 手动进行释放。</p>
+<h3 id="jmh">jmh</h3>
+<p>关于 jmh 也做一点简单的说明。</p>
+<ul>
+<li>
+<p>为什么要单独创建一个项目？</p>
+<p>当初学的时候跟着 jmh 的文档学的，它就是这么建议的，你要测试自己代码时，可以作为依赖导入进来并测试，然后就习惯了。</p>
+</li>
+<li>
+<p>能不能集成/像 junit 一样使用 jmh？</p>
+<p>可以，不过要注意 jmh 依赖的生效阶段，这种方式下搭配 Gradle 的话最好搞个插件，虽然是社区写的但是官方有提供链接。</p>
+</li>
+</ul></div><footer class="article-foot"><nav class="pager" aria-label="上一篇 / 下一篇"><a href="/blog/1brc-bit-magic/"><span class="pager__label">上一篇</span><span class="pager__title">1BRC 中的那些比特位魔法</span></a><a href="/blog/1brc-simd-vector-api/"><span class="pager__label">下一篇</span><span class="pager__title">1BRC 挑战 - SIMD &amp; Vector API</span></a></nav><p class="copyright">本文版权归 lament-z 所有，转载请注明出处。 · https://blog.lament-z.com</p></footer></article><nav class="toc" data-toc aria-label="文章目录"><p class="toc__label">目录</p><ol><li class="depth-2"><a href="#准备工作" data-toc-link="准备工作">准备工作</a></li><li class="depth-2"><a href="#测试简介" data-toc-link="测试简介">测试简介</a></li><li class="depth-3"><a href="#readspeedbenchmark" data-toc-link="readspeedbenchmark">ReadSpeedBenchmark</a></li><li class="depth-3"><a href="#mbbreaddiffsizebenchmark" data-toc-link="mbbreaddiffsizebenchmark">MBBReadDiffSizeBenchmark</a></li><li class="depth-3"><a href="#filechannelreadbenchmark" data-toc-link="filechannelreadbenchmark">FileChannelReadBenchmark</a></li><li class="depth-3"><a href="#mappedbufferreadbenchmark" data-toc-link="mappedbufferreadbenchmark">MappedBufferReadBenchmark</a></li><li class="depth-2"><a href="#补充说明" data-toc-link="补充说明">补充说明</a></li><li class="depth-3"><a href="#jmh" data-toc-link="jmh">jmh</a></li></ol></nav><script type="module">var e=document.querySelector(`[data-toc]`),t=Array.from(document.querySelectorAll(`[data-toc-link]`));if(e&&t.length>0){let e=t.map(e=>document.getElementById(e.dataset.tocLink??``)).filter(e=>!!e),n=e=>{for(let n of t)n.classList.toggle(`is-active`,n.dataset.tocLink===e)},r=0,i=()=>{r=0;let t=e[0]?.id??``;for(let n of e)n.getBoundingClientRect().top<=200&&(t=n.id);n(t)},a=()=>{r||=window.requestAnimationFrame(i)};window.addEventListener(`scroll`,a,{passive:!0}),window.addEventListener(`resize`,a),i()}</script></div></div></main><footer class="site-footer"><div class="frame site-footer__inner"><div><p class="site-footer__mark">鲸鱼气球 · Whale Balloon</p><p class="site-footer__tagline">Cast a cold eye, on life, on death. Horseman, pass by.</p></div><nav class="site-footer__links" aria-label="页脚导航"><a href="/blog/">Blog</a><a href="/docs/">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><a href="https://lament-z.com" rel="me">Studio</a><a href="mailto:lament.wy@gmail.com">Email</a></nav><p class="site-footer__legal">© 2023–2026 lament<br>MIT · Built with Astro</p></div></footer><script type="module">var e=document.documentElement,t=document.querySelector(`[data-theme-toggle]`),n=()=>{if(!t)return;let n=e.dataset.theme===`dark`;t.setAttribute(`aria-pressed`,String(n)),t.setAttribute(`aria-label`,n?`切换到浅色模式`:`切换到深色模式`)};t?.addEventListener(`click`,()=>{let t=e.dataset.theme===`dark`?`light`:`dark`;e.dataset.theme=t;try{localStorage.setItem(`theme`,t)}catch{}n()}),n(),document.querySelectorAll(`.prose pre`).forEach(e=>{let t=document.createElement(`button`);t.type=`button`,t.className=`copy-code`,t.textContent=`copy`,t.addEventListener(`click`,async()=>{let n=e.querySelector(`code`)?.innerText??``;try{await navigator.clipboard.writeText(n),t.textContent=`copied`,window.setTimeout(()=>{t.textContent=`copy`},1600)}catch{t.textContent=`failed`}}),e.appendChild(t)});</script></body></html>

@@ -1,0 +1,665 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>RocketMQ 源码分析-发送消息 · 鲸鱼气球</title><meta name="description" content="Cast a cold eye, on life, on death. Horseman, pass by. —— 鲸鱼气球的随笔与技术归档。"><link rel="canonical" href="https://blog.lament-z.com/docs/message-queue/rocketmq/send-msg/"><link rel="icon" href="/favicon.ico" sizes="any"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="sitemap" href="/sitemap-index.xml"><meta name="theme-color" content="#f4f6f6" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0a141a" media="(prefers-color-scheme: dark)"><meta property="og:site_name" content="鲸鱼气球"><meta property="og:type" content="article"><meta property="og:title" content="RocketMQ 源码分析-发送消息 · 鲸鱼气球"><meta property="og:description" content="Cast a cold eye, on life, on death. Horseman, pass by. —— 鲸鱼气球的随笔与技术归档。"><meta property="og:url" content="https://blog.lament-z.com/docs/message-queue/rocketmq/send-msg/"><meta property="og:image" content="https://blog.lament-z.com/whale-balloon.jpg"><meta name="twitter:card" content="summary_large_image"><script>
+      (() => {
+        try {
+          const saved = localStorage.getItem("theme");
+          const preferred = window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light";
+          document.documentElement.dataset.theme = saved || preferred;
+        } catch {
+          document.documentElement.dataset.theme = "light";
+        }
+      })();
+    </script><script async src="https://www.googletagmanager.com/gtag/js?id=G-B47LPLXBQP"></script><script>(function(){const id = "G-B47LPLXBQP";
+
+            window.dataLayer = window.dataLayer || [];
+            function gtag() {
+              window.dataLayer.push(arguments);
+            }
+            gtag("js", new Date());
+            gtag("config", id);
+          })();</script><link rel="stylesheet" href="/_astro/Base.F3P7aTkZ.css"></head><body><a class="skip-link" href="#main">跳到正文</a><header class="site-header"><div class="frame site-header__inner"><a class="brand" href="/" aria-label="鲸鱼气球 首页"><span class="brand__mark">鲸鱼气球</span><span class="brand__latin">Whale Balloon</span></a><nav class="site-nav" aria-label="主导航"><a href="/blog/">Blog</a><a href="/docs/" aria-current="true">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="切换深色模式"><svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"></path></svg><svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg></button></nav></div></header><main id="main" class="main"><div class="frame"><div class="article-shell article-shell--with-nav"><nav class="article-nav" aria-label="本节目录"><p class="article-nav__label">本节目录</p><ul><li><a href="/docs/message-queue/rocketmq/intro/">RocketMQ 源码分析-概述</a></li><li><a href="/docs/message-queue/rocketmq/send-msg/" aria-current="page">RocketMQ 源码分析-发送消息</a></li><li><a href="/docs/message-queue/rocketmq/namesrv/">RocketMQ 源码分析-NameSrv</a></li><li><a href="/docs/message-queue/rocketmq/broker/">RocketMQ 源码分析-Broker</a></li><li><a href="/docs/message-queue/rocketmq/store/">RocketMQ 源码分析-消息存储和持久化</a></li><li><a href="/docs/message-queue/rocketmq/consume-msg/">RocketMQ 源码分析-消费消息</a></li><li><a href="/docs/message-queue/rocketmq/ha/">RocketMQ 源码分析-高可用 HA</a></li></ul></nav><article class="article-main"><header class="article-head"><nav class="breadcrumb" aria-label="面包屑"><a href="/">首页</a><span aria-hidden="true">/</span><a href="/docs/">归档</a><span aria-hidden="true">/</span><a href="/docs/message-queue/">消息队列</a><span aria-hidden="true">/</span><a href="/docs/message-queue/rocketmq/">RocketMQ</a><span aria-hidden="true">/</span><span aria-current="page">RocketMQ 源码分析-发送消息</span></nav><h1>RocketMQ 源码分析-发送消息</h1><p class="article-meta"><span>归档 · RocketMQ</span><span class="dot">lament-z</span><span class="dot">5 分钟</span></p></header><div class="article-body prose"><p>这里开始详细聊聊 RocketMQ 发送消息的各种细节。</p>
+<p>前面在简介里面说了，从使用者的角度，Producer 看起来就是直接往 Topic 里面塞消息。而实际上呢，要先去 Namesrv 找到 Topic 的路由信息，然后才能确定 Topic 是由哪个 Broker 管理。</p>
+<p>发送消息支持三种方式，同步、异步、单向，区别很简单不再赘述，下文以同步为例进行分析。</p>
+<h2 id="前置要求">前置要求</h2>
+<p>这里就假设读者已经顺利完成了 quick start 中的内容，收发消息已经全部成功。</p>
+<h2 id="源码分析">源码分析</h2>
+<p>整个过程以描述+代码注释的方式进行。</p>
+<h3 id="从发送消息开始">从发送消息开始</h3>
+<p>下面贴了一段简单的发送消息的代码，逻辑很简单，先创建并启动 <code>producer</code>，
+然后发送消息。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// 创建 Producer</span></span>
+<span class="line"><span style="color:#E1E4E8">DefaultMQProducer producer </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> DefaultMQProducer</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"ProducerGroupName"</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">       producer.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">(); </span><span style="color:#6A737D">// 启动 - 这是个 netty client</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">       for</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">int</span><span style="color:#E1E4E8"> i </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> 0</span><span style="color:#E1E4E8">; i </span><span style="color:#F97583">&#x3C;</span><span style="color:#79B8FF"> 128</span><span style="color:#E1E4E8">; i</span><span style="color:#F97583">++</span><span style="color:#E1E4E8">)</span></span>
+<span class="line"><span style="color:#F97583">           try</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#E1E4E8">               {  </span><span style="color:#6A737D">// 构造消息</span></span>
+<span class="line"><span style="color:#E1E4E8">                   Message msg </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> Message</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"TopicTest"</span><span style="color:#E1E4E8">,</span></span>
+<span class="line"><span style="color:#9ECBFF">                       "TagA"</span><span style="color:#E1E4E8">,</span></span>
+<span class="line"><span style="color:#9ECBFF">                       "OrderID188"</span><span style="color:#E1E4E8">,</span></span>
+<span class="line"><span style="color:#9ECBFF">                       "Hello world"</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">getBytes</span><span style="color:#E1E4E8">(RemotingHelper.DEFAULT_CHARSET));</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                   // 发送消息，这里是以同步的方式拿到返回结果。</span></span>
+<span class="line"><span style="color:#6A737D">                   // 异步则是通过 callback</span></span>
+<span class="line"><span style="color:#6A737D">                   // 单向则不关心结果</span></span>
+<span class="line"><span style="color:#E1E4E8">                   SendResult sendResult </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> producer.</span><span style="color:#B392F0">send</span><span style="color:#E1E4E8">(msg);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">                   System.out.</span><span style="color:#B392F0">printf</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"%s%n"</span><span style="color:#E1E4E8">, sendResult);</span></span>
+<span class="line"><span style="color:#E1E4E8">               }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">           } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (Exception </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">               e.</span><span style="color:#B392F0">printStackTrace</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">           }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">       producer.</span><span style="color:#B392F0">shutdown</span><span style="color:#E1E4E8">(); </span><span style="color:#6A737D">// 关闭</span></span>
+<span class="line"></span></code></pre>
+<p>确实非常简单对吧，接下来进入 <code>producer.start();</code> 方法。</p>
+<h3 id="producerstart">producer.start()</h3>
+<p><code>producer</code> 是 <code>DefaultMQProducer</code> 的实例，于是我们来看 <code>DefaultMQProducer</code> 是啥。</p>
+<h4 id="defaultmqproducer">DefaultMQProducer</h4>
+<p>分析一个类就跟我们自己写一个类的流程差不多，先看他的属性和构造方法，然后再去看他的功能，也就是提供了哪些方法。</p>
+<ul>
+<li>
+<p>属性</p>
+<p>源码中这部分是有注释的，可以先自己过一遍源码。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">   protected</span><span style="color:#F97583"> final</span><span style="color:#F97583"> transient</span><span style="color:#E1E4E8"> DefaultMQProducerImpl defaultMQProducerImpl;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">   // 重试的响应码</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#F97583"> final</span><span style="color:#E1E4E8"> Set&#x3C;</span><span style="color:#F97583">Integer</span><span style="color:#E1E4E8">> retryResponseCodes </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#E1E4E8"> CopyOnWriteArraySet&#x3C;</span><span style="color:#F97583">Integer</span><span style="color:#E1E4E8">>(Arrays.</span><span style="color:#B392F0">asList</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#E1E4E8">           ResponseCode.TOPIC_NOT_EXIST,</span></span>
+<span class="line"><span style="color:#E1E4E8">           ResponseCode.SERVICE_NOT_AVAILABLE,</span></span>
+<span class="line"><span style="color:#E1E4E8">           ResponseCode.SYSTEM_ERROR,</span></span>
+<span class="line"><span style="color:#E1E4E8">           ResponseCode.NO_PERMISSION,</span></span>
+<span class="line"><span style="color:#E1E4E8">           ResponseCode.NO_BUYER_ID,</span></span>
+<span class="line"><span style="color:#E1E4E8">           ResponseCode.NOT_IN_CURRENT_UNIT</span></span>
+<span class="line"><span style="color:#E1E4E8">   ));</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">   // 生产者组，这个概念后面细说</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#E1E4E8"> String producerGroup;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">   // 这就是自动创建主题机制的那个 Topic</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#E1E4E8"> String createTopicKey </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> TopicValidator.AUTO_CREATE_TOPIC_KEY_TOPIC;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">   // 前面 Namesrv 里提过，一个 Broker 默认情况下会为每个 topic 创建 4个 readQueue 和 4个 writeQueue。  </span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#F97583"> volatile</span><span style="color:#F97583"> int</span><span style="color:#E1E4E8"> defaultTopicQueueNums </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> 4</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#F97583"> int</span><span style="color:#E1E4E8"> sendMsgTimeout </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> 3000</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">   // 这个是压缩消息的阈值，Message.body 的大小超过 4k 就进行压缩</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#F97583"> int</span><span style="color:#E1E4E8"> compressMsgBodyOverHowmuch </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> 1024</span><span style="color:#F97583"> *</span><span style="color:#79B8FF"> 4</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">   // 发送消息失败会重试两次（总共最多发3次） 后面细说</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#F97583"> int</span><span style="color:#E1E4E8"> retryTimesWhenSendFailed </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> 2</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">   // 这是发送异步消息失败也是重试两次</span></span>
+<span class="line"><span style="color:#6A737D">   // 源码注释里写了，这里也先提一下，异步消息失败的重试机制可能会造成消息重复发送。</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#F97583"> int</span><span style="color:#E1E4E8"> retryTimesWhenSendAsyncFailed </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> 2</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">   // 这个是消息发送失败时，是否切换另外的 broker</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#F97583"> boolean</span><span style="color:#E1E4E8"> retryAnotherBrokerWhenNotStoreOK </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> false</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">   // 消息大小的上限 aka 4M</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#F97583"> int</span><span style="color:#E1E4E8"> maxMessageSize </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> 1024</span><span style="color:#F97583"> *</span><span style="color:#79B8FF"> 1024</span><span style="color:#F97583"> *</span><span style="color:#79B8FF"> 4</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">   // 这个先无视</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#E1E4E8"> TraceDispatcher traceDispatcher </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"></span></code></pre>
+</li>
+<li>
+<p>构造方法</p>
+<p>数了一下…有10个构造方法，就不全贴出来了，只看这一个就行。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">public</span><span style="color:#B392F0"> DefaultMQProducer</span><span style="color:#E1E4E8">(</span><span style="color:#F97583">final</span><span style="color:#E1E4E8"> String namespace, </span><span style="color:#F97583">final</span><span style="color:#E1E4E8"> String producerGroup, RPCHook rpcHook) {</span></span>
+<span class="line"><span style="color:#79B8FF">     this</span><span style="color:#E1E4E8">.namespace </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> namespace;</span></span>
+<span class="line"><span style="color:#79B8FF">     this</span><span style="color:#E1E4E8">.producerGroup </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> producerGroup;</span></span>
+<span class="line"><span style="color:#E1E4E8">     defaultMQProducerImpl </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> DefaultMQProducerImpl</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">, rpcHook);</span></span>
+<span class="line"><span style="color:#E1E4E8"> }</span></span></code></pre>
+<p>可以看出来 <code>DefaultMQProducer</code> 其实就是对 <code>DefaultMQProducerImpl</code> 做了一层包装，他的其他方法就不列出来了，可以自己观察一下，这里我们直接去看 <code>DefaultMQProducer::start()</code>。</p>
+</li>
+</ul>
+<h4 id="defaultmqproducerstart">DefaultMQProducer::start()</h4>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// DefaultMQProducer::start()</span></span>
+<span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> start</span><span style="color:#E1E4E8">() throws MQClientException {</span></span>
+<span class="line"><span style="color:#79B8FF">      this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">setProducerGroup</span><span style="color:#E1E4E8">(</span><span style="color:#B392F0">withNamespace</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.producerGroup));</span></span>
+<span class="line"><span style="color:#6A737D">      // 实际实现启动的是 DefaultMQProducerImpl 类</span></span>
+<span class="line"><span style="color:#79B8FF">      this</span><span style="color:#E1E4E8">.defaultMQProducerImpl.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">null</span><span style="color:#F97583"> !=</span><span style="color:#E1E4E8"> traceDispatcher) {</span></span>
+<span class="line"><span style="color:#F97583">          try</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#E1E4E8">              traceDispatcher.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">getNamesrvAddr</span><span style="color:#E1E4E8">(), </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">getAccessChannel</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">          } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (MQClientException </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">              log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"trace dispatcher start failed "</span><span style="color:#E1E4E8">, e);</span></span>
+<span class="line"><span style="color:#E1E4E8">          }</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span></code></pre>
+<p>接下来进入 <code>DefaultMQProducerImpl::start()</code>。</p>
+<h4 id="defaultmqproducerimplstart">DefaultMQProducerImpl::start()</h4>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> start</span><span style="color:#E1E4E8">() throws MQClientException {</span></span>
+<span class="line"><span style="color:#79B8FF">    this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">true</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> start</span><span style="color:#E1E4E8">(</span><span style="color:#F97583">final</span><span style="color:#F97583"> boolean</span><span style="color:#E1E4E8"> startFactory) throws MQClientException {</span></span>
+<span class="line"><span style="color:#6A737D">        // 起手就是个 switch</span></span>
+<span class="line"><span style="color:#F97583">        switch</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.serviceState) {</span></span>
+<span class="line"><span style="color:#6A737D">            // serviceState 属性默认是 CREATE_JUST</span></span>
+<span class="line"><span style="color:#6A737D">            // 而无论是 DefaultMQProducerImpl 或者 DefaultMQProducer 的构造方法中都没有修改该属性的操作，所以我们的 producer.start() 肯定会进入 CREATE_JUST 分支。</span></span>
+<span class="line"><span style="color:#F97583">            case</span><span style="color:#E1E4E8"> CREATE_JUST</span><span style="color:#F97583">:</span></span>
+<span class="line"><span style="color:#6A737D">                // 进来之后直接先标记为 “启动失败” 的状态。</span></span>
+<span class="line"><span style="color:#79B8FF">                this</span><span style="color:#E1E4E8">.serviceState </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> ServiceState.START_FAILED;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                /* --- 校验开始 --- */</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                // 然后开始检查配置，实际就是检查 producerGroup 是否存在，是不是默认的 "DEFAULT_PRODUCER" ，不符合要求就抛个异常提醒用户修改。</span></span>
+<span class="line"><span style="color:#6A737D">                // 比如 new DefaultMQProducer();时没有自定义 producerGroup 时，rocketmq 会默认你的 producerGroup 为 “DEFAULT_PRODUCER”， 之后代码运行到这里就抛异常了</span></span>
+<span class="line"><span style="color:#79B8FF">                this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">checkConfig</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                // 这段判定的作用跟上面的 this.checkConfig(); 其实差不多，也是提醒你要自定义 producerGroup。</span></span>
+<span class="line"><span style="color:#6A737D">                // 只要 ProducerGroup 不等于 "CLIENT_INNER_PRODUCER"  </span></span>
+<span class="line"><span style="color:#6A737D">                // 这个默认值是走 MQClientInstance 初始化 producer 用的。</span></span>
+<span class="line"><span style="color:#F97583">                if</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQProducer.</span><span style="color:#B392F0">getProducerGroup</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">equals</span><span style="color:#E1E4E8">(MixAll.CLIENT_INNER_PRODUCER_GROUP)) {</span></span>
+<span class="line"><span style="color:#6A737D">                    // 这里要做的事情就是 如果 InstanceName 为 "DEFAULT" 就改成 Pid#TimeStamp 的形式。</span></span>
+<span class="line"><span style="color:#6A737D">                    // 目的是为了区分不同的 producer 实例</span></span>
+<span class="line"><span style="color:#79B8FF">                    this</span><span style="color:#E1E4E8">.defaultMQProducer.</span><span style="color:#B392F0">changeInstanceNameToPID</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">                }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                /* --- 校验结束 --- */</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                /**</span></span>
+<span class="line"><span style="color:#6A737D">                   创建 MQ客户端的实例，这里简单说一下 MQClientInstance 是个啥，本质上就是 netty 客户端 + RocketMQ 自身的需求实现。</span></span>
+<span class="line"><span style="color:#6A737D">                   注意这里说的客户端/client 的概念是不区分 Consumer 和 Producer ，这两种角色都看作客户端。</span></span>
+<span class="line"><span style="color:#6A737D">                   MQClientManager ，他里面维护了一个 clientID 和 MQClientInstance 一一对应的 kv 结构，这里为了满足并发的需要用的是 ConcurrentHashMap。</span></span>
+<span class="line"><span style="color:#6A737D">                */</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                /*</span></span>
+<span class="line"><span style="color:#6A737D">                  然后我们来看代码， MQClientManager.getInstance() 返回的是 MQClientManager 的</span></span>
+<span class="line"><span style="color:#6A737D">                  getOrCreateMQClientInstance() 返回的是 MQClientInstance 。</span></span>
+<span class="line"><span style="color:#6A737D">                  也就是前面说的 netty 客户端。</span></span>
+<span class="line"><span style="color:#6A737D">                  getOrCreateMQClientInstance 方法的逻辑是 key(clientId) 对应的 value(MQClientInstance) 存在则直接返回，不存在则创建后返回。</span></span>
+<span class="line"><span style="color:#6A737D">                */</span></span>
+<span class="line"><span style="color:#6A737D">                // 创建 instance</span></span>
+<span class="line"><span style="color:#6A737D">                // 无视掉 mQClientFactory 这个变量名，就是个 instance.</span></span>
+<span class="line"><span style="color:#79B8FF">                this</span><span style="color:#E1E4E8">.mQClientFactory </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> MQClientManager.</span><span style="color:#B392F0">getInstance</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">getOrCreateMQClientInstance</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQProducer, rpcHook);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                /*</span></span>
+<span class="line"><span style="color:#6A737D">                 MQClientInstance 创建好了，但是 Instance 的角色还不明确，前面说了，它可以是生产者也可以是消费者，这里 registerProducer 就是给 MQClientInstance 明确身份</span></span>
+<span class="line"><span style="color:#6A737D">                 registerProducer() 方法就是把刚创建的这个 MQClientInstance 注册到其内部维护的 producerTable 中</span></span>
+<span class="line"><span style="color:#6A737D">                 producerTable 也是 ConcurrentHashMap，他的 key 就是创建 Producer 时我们自定义的 ProducerGroup</span></span>
+<span class="line"><span style="color:#6A737D">                 一个 group 只对应一个 instance, 从这里我们就可以看出 ProducerGroup 这个 group 概念是基于集群的.</span></span>
+<span class="line"><span style="color:#6A737D">                 之后消费环节的 ConsumerGroup 同理</span></span>
+<span class="line"><span style="color:#6A737D">                */</span></span>
+<span class="line"><span style="color:#6A737D">                // 把 instance 注册到 producerTable，明确 instance 角色</span></span>
+<span class="line"><span style="color:#F97583">                boolean</span><span style="color:#E1E4E8"> registerOK </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> mQClientFactory.</span><span style="color:#B392F0">registerProducer</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQProducer.</span><span style="color:#B392F0">getProducerGroup</span><span style="color:#E1E4E8">(), </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#F97583">                if</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#E1E4E8">registerOK) { </span><span style="color:#6A737D">// ProducerGroup 和 MQClientInstance 一一对应，重复就会抛下面的异常</span></span>
+<span class="line"><span style="color:#79B8FF">                    this</span><span style="color:#E1E4E8">.serviceState </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> ServiceState.CREATE_JUST;</span></span>
+<span class="line"><span style="color:#F97583">                    throw</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> MQClientException</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"The producer group["</span><span style="color:#F97583"> +</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.defaultMQProducer.</span><span style="color:#B392F0">getProducerGroup</span><span style="color:#E1E4E8">()</span></span>
+<span class="line"><span style="color:#F97583">                        +</span><span style="color:#9ECBFF"> "] has been created before, specify another name please."</span><span style="color:#F97583"> +</span><span style="color:#E1E4E8"> FAQUrl.</span><span style="color:#B392F0">suggestTodo</span><span style="color:#E1E4E8">(FAQUrl.GROUP_NAME_DUPLICATE_URL),</span></span>
+<span class="line"><span style="color:#79B8FF">                        null</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">                }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                // 把 producer 的信息存入本地的 Topic 路由信息表中，并且初始化该 topic 的路由信息</span></span>
+<span class="line"><span style="color:#79B8FF">                this</span><span style="color:#E1E4E8">.topicPublishInfoTable.</span><span style="color:#B392F0">put</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQProducer.</span><span style="color:#B392F0">getCreateTopicKey</span><span style="color:#E1E4E8">(), </span><span style="color:#F97583">new</span><span style="color:#B392F0"> TopicPublishInfo</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">                if</span><span style="color:#E1E4E8"> (startFactory) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                    mQClientFactory.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">(); </span><span style="color:#6A737D">// 最终可以看出，producer.start() 其实就是启动 netty 客户端。</span></span>
+<span class="line"><span style="color:#E1E4E8">                }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">                log.</span><span style="color:#B392F0">info</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"the producer [{}] start OK. sendMessageWithVIPChannel={}"</span><span style="color:#E1E4E8">, </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQProducer.</span><span style="color:#B392F0">getProducerGroup</span><span style="color:#E1E4E8">(),</span></span>
+<span class="line"><span style="color:#79B8FF">                    this</span><span style="color:#E1E4E8">.defaultMQProducer.</span><span style="color:#B392F0">isSendMessageWithVIPChannel</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#6A737D">                // 将 ServiceState 修改为 运行中   </span></span>
+<span class="line"><span style="color:#79B8FF">                this</span><span style="color:#E1E4E8">.serviceState </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> ServiceState.RUNNING;</span></span>
+<span class="line"><span style="color:#F97583">                break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">            case</span><span style="color:#E1E4E8"> RUNNING</span><span style="color:#F97583">:</span></span>
+<span class="line"><span style="color:#F97583">            case</span><span style="color:#E1E4E8"> START_FAILED</span><span style="color:#F97583">:</span></span>
+<span class="line"><span style="color:#F97583">            case</span><span style="color:#E1E4E8"> SHUTDOWN_ALREADY</span><span style="color:#F97583">:</span></span>
+<span class="line"><span style="color:#F97583">                throw</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> MQClientException</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"The producer service state not OK, maybe started once, "</span></span>
+<span class="line"><span style="color:#F97583">                    +</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.serviceState</span></span>
+<span class="line"><span style="color:#F97583">                    +</span><span style="color:#E1E4E8"> FAQUrl.</span><span style="color:#B392F0">suggestTodo</span><span style="color:#E1E4E8">(FAQUrl.CLIENT_SERVICE_NOT_OK),</span></span>
+<span class="line"><span style="color:#79B8FF">                    null</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#F97583">            default:</span></span>
+<span class="line"><span style="color:#F97583">                break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">        }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // producer 发送首次心跳请求。</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.mQClientFactory.</span><span style="color:#B392F0">sendHeartbeatToAllBrokerWithLock</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#6A737D">        // 启动定时任务，这个定时任务是扫描并移除 requestFutureTable 中的过期请求</span></span>
+<span class="line"><span style="color:#6A737D">        // 初始启动延迟3秒，之后一秒执行一次</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">startScheduledTask</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">    }</span></span></code></pre>
+<p>简单总结一下，创建 producer 并执行 producer.start() 的过程，实际上就是创建了一个自定义的 netty 客户端，标记为 Producer 角色，并且初始化其对应的 groupTable 和本地路由信息表，然后启动该客户端。客户端启动后发出首次心跳，并开启定时任务这个流程。</p>
+<h3 id="producersendmessage-msg">producer.send(Message msg)</h3>
+<p>搞清楚了什么是 <code>producer</code> 和 <code>producer.start()</code> 都做了什么之后，接下来我们来看 <code>producer.send()</code>，也就是发送消息的流程。</p>
+<h4 id="defaultmqproducersendmessage-msg">DefaultMQProducer::send(Message msg)</h4>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">    public</span><span style="color:#E1E4E8"> SendResult </span><span style="color:#B392F0">send</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#E1E4E8">        Message msg) throws MQClientException, RemotingException, MQBrokerException, InterruptedException {</span></span>
+<span class="line"><span style="color:#6A737D">        // 校验 msg</span></span>
+<span class="line"><span style="color:#E1E4E8">        Validators.</span><span style="color:#B392F0">checkMessage</span><span style="color:#E1E4E8">(msg, </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#6A737D">        // 完善 Topic 信息</span></span>
+<span class="line"><span style="color:#E1E4E8">        msg.</span><span style="color:#B392F0">setTopic</span><span style="color:#E1E4E8">(</span><span style="color:#B392F0">withNamespace</span><span style="color:#E1E4E8">(msg.</span><span style="color:#B392F0">getTopic</span><span style="color:#E1E4E8">()));</span></span>
+<span class="line"><span style="color:#F97583">        return</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.defaultMQProducerImpl.</span><span style="color:#B392F0">send</span><span style="color:#E1E4E8">(msg);</span></span>
+<span class="line"><span style="color:#E1E4E8">    }</span></span></code></pre>
+<p>依然是包装。</p>
+<h4 id="defaultmqproducerimplsendmessage-msg">DefaultMQProducerImpl::send(Message msg)</h4>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">    public</span><span style="color:#E1E4E8"> SendResult </span><span style="color:#B392F0">send</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#E1E4E8">        Message msg) throws MQClientException, RemotingException, MQBrokerException, InterruptedException {</span></span>
+<span class="line"><span style="color:#F97583">        return</span><span style="color:#B392F0"> send</span><span style="color:#E1E4E8">(msg, </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQProducer.</span><span style="color:#B392F0">getSendMsgTimeout</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">    }</span></span></code></pre>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">  public</span><span style="color:#E1E4E8"> SendResult </span><span style="color:#B392F0">send</span><span style="color:#E1E4E8">(Message msg,</span></span>
+<span class="line"><span style="color:#F97583">      long</span><span style="color:#E1E4E8"> timeout) throws MQClientException, RemotingException, MQBrokerException, InterruptedException {</span></span>
+<span class="line"><span style="color:#6A737D">      // 可以看到我们直接 producer.send(msg) 时，默认为同步的方式。</span></span>
+<span class="line"><span style="color:#6A737D">      // CommunicationMode.SYNC</span></span>
+<span class="line"><span style="color:#F97583">      return</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">sendDefaultImpl</span><span style="color:#E1E4E8">(msg, CommunicationMode.SYNC, </span><span style="color:#79B8FF">null</span><span style="color:#E1E4E8">, timeout);</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span></code></pre>
+<p>主要看 <code>sendDefaultImpl()</code> 方法：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">  private</span><span style="color:#E1E4E8"> SendResult </span><span style="color:#B392F0">sendDefaultImpl</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#E1E4E8">      Message msg,</span></span>
+<span class="line"><span style="color:#F97583">      final</span><span style="color:#E1E4E8"> CommunicationMode communicationMode, </span><span style="color:#6A737D">// 同步、异步、单向由该参数决定</span></span>
+<span class="line"><span style="color:#F97583">      final</span><span style="color:#E1E4E8"> SendCallback sendCallback,</span></span>
+<span class="line"><span style="color:#F97583">      final</span><span style="color:#F97583"> long</span><span style="color:#E1E4E8"> timeout</span></span>
+<span class="line"><span style="color:#E1E4E8">  ) throws MQClientException, RemotingException, MQBrokerException, InterruptedException {</span></span>
+<span class="line"><span style="color:#6A737D">      // 校验</span></span>
+<span class="line"><span style="color:#6A737D">      // 检查 ServiceState 是不是 RUNNING</span></span>
+<span class="line"><span style="color:#79B8FF">      this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">makeSureStateOK</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#6A737D">      // 校验 msg 的合法性，是不是为空啊，是不是超过4m最大小限制等等。</span></span>
+<span class="line"><span style="color:#6A737D">      // 跟 defaultMQProducer::send 里面那行校验是一样的是。</span></span>
+<span class="line"><span style="color:#E1E4E8">      Validators.</span><span style="color:#B392F0">checkMessage</span><span style="color:#E1E4E8">(msg, </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQProducer);  </span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">      final</span><span style="color:#F97583"> long</span><span style="color:#E1E4E8"> invokeID </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> random.</span><span style="color:#B392F0">nextLong</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // 用来算超时的各种时间戳变量</span></span>
+<span class="line"><span style="color:#F97583">      long</span><span style="color:#E1E4E8"> beginTimestampFirst </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> System.</span><span style="color:#B392F0">currentTimeMillis</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">      long</span><span style="color:#E1E4E8"> beginTimestampPrev </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> beginTimestampFirst;</span></span>
+<span class="line"><span style="color:#F97583">      long</span><span style="color:#E1E4E8"> endTimestamp </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> beginTimestampFirst;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // tryToFindTopicPublishInfo 方法就是 Intro 中提到的 producer 发消息时的整个路由流程</span></span>
+<span class="line"><span style="color:#6A737D">      // 前面看 producer.start() 时，结尾部分不是创建了一个空的路由信息么 new TopicPublishInfo()</span></span>
+<span class="line"><span style="color:#6A737D">      // 这个空的 topicPublishInfo 也在这里完成真正的初始化。</span></span>
+<span class="line"><span style="color:#6A737D">      // 后面看 DefaultMQProducerImpl 时具体展开。</span></span>
+<span class="line"><span style="color:#E1E4E8">      TopicPublishInfo topicPublishInfo </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">tryToFindTopicPublishInfo</span><span style="color:#E1E4E8">(msg.</span><span style="color:#B392F0">getTopic</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // 本地路由表不为空 才继续执行</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (topicPublishInfo </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#F97583"> &#x26;&#x26;</span><span style="color:#E1E4E8"> topicPublishInfo.</span><span style="color:#B392F0">ok</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#F97583">          boolean</span><span style="color:#E1E4E8"> callTimeout </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> false</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">          MessageQueue mq </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">          Exception exception </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">          SendResult sendResult </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">          // timesTotal就是一条消息的发送总次数，同步模式下 最多3次，1是正常发送那一次，剩下的两次是默认的重试次数；</span></span>
+<span class="line"><span style="color:#6A737D">          // 非同步模式为1次，非同步模式就是单向和异步，单向自然就是一次，异步其实是可以重试的，也就是不止一次。</span></span>
+<span class="line"><span style="color:#F97583">          int</span><span style="color:#E1E4E8"> timesTotal </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> communicationMode </span><span style="color:#F97583">==</span><span style="color:#E1E4E8"> CommunicationMode.SYNC </span><span style="color:#F97583">?</span><span style="color:#79B8FF"> 1</span><span style="color:#F97583"> +</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.defaultMQProducer.</span><span style="color:#B392F0">getRetryTimesWhenSendFailed</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">:</span><span style="color:#79B8FF"> 1</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">          int</span><span style="color:#E1E4E8"> times </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> 0</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">          /* 下面是发送流程  */</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">          // brokersSent 发送次数</span></span>
+<span class="line"><span style="color:#F97583">          String</span><span style="color:#E1E4E8">[] brokersSent </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#F97583"> String</span><span style="color:#E1E4E8">[timesTotal];</span></span>
+<span class="line"><span style="color:#F97583">          for</span><span style="color:#E1E4E8"> (; times </span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8"> timesTotal; times</span><span style="color:#F97583">++</span><span style="color:#E1E4E8">)</span></span>
+<span class="line"><span style="color:#6A737D">              // mq 里保存了 topic, brokerName, queueId 三项属性。</span></span>
+<span class="line"><span style="color:#E1E4E8">              String lastBrokerName </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> null</span><span style="color:#F97583"> ==</span><span style="color:#E1E4E8"> mq </span><span style="color:#F97583">?</span><span style="color:#79B8FF"> null</span><span style="color:#F97583"> :</span><span style="color:#E1E4E8"> mq.</span><span style="color:#B392F0">getBrokerName</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#6A737D">              /*</span></span>
+<span class="line"><span style="color:#6A737D">                Broker 会为 Topic 创建多个 Queue，默认为 4个 readQueue 和 4个 writeQueue</span></span>
+<span class="line"><span style="color:#6A737D">                selectOneMessageQueue()这个方法这里不过多展开了，可以自己看一下。</span></span>
+<span class="line"><span style="color:#6A737D">               */</span></span>
+<span class="line"><span style="color:#6A737D">              // 根据路由信息找到用哪个 Queue，放在什么位置。</span></span>
+<span class="line"><span style="color:#E1E4E8">              MessageQueue mqSelected </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">selectOneMessageQueue</span><span style="color:#E1E4E8">(topicPublishInfo, lastBrokerName);</span></span>
+<span class="line"><span style="color:#F97583">              if</span><span style="color:#E1E4E8"> (mqSelected </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                  mq </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> mqSelected;</span></span>
+<span class="line"><span style="color:#E1E4E8">                  brokersSent[times] </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> mq.</span><span style="color:#B392F0">getBrokerName</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">                  try</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#E1E4E8">                      beginTimestampPrev </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> System.</span><span style="color:#B392F0">currentTimeMillis</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#F97583">                      if</span><span style="color:#E1E4E8"> (times </span><span style="color:#F97583">></span><span style="color:#79B8FF"> 0</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#6A737D">                          //Reset topic with namespace during resend.</span></span>
+<span class="line"><span style="color:#E1E4E8">                          msg.</span><span style="color:#B392F0">setTopic</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQProducer.</span><span style="color:#B392F0">withNamespace</span><span style="color:#E1E4E8">(msg.</span><span style="color:#B392F0">getTopic</span><span style="color:#E1E4E8">()));</span></span>
+<span class="line"><span style="color:#E1E4E8">                      }</span></span>
+<span class="line"><span style="color:#F97583">                      long</span><span style="color:#E1E4E8"> costTime </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> beginTimestampPrev </span><span style="color:#F97583">-</span><span style="color:#E1E4E8"> beginTimestampFirst;</span></span>
+<span class="line"><span style="color:#F97583">                      if</span><span style="color:#E1E4E8"> (timeout </span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8"> costTime) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                          callTimeout </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> true</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">                          break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">                      }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                      // 这里还是先不展开说明，概括一下就是 ENCODE 好数据包，然后执行 netty 的 writeAndFlush</span></span>
+<span class="line"><span style="color:#6A737D">                      // sendKernelImpl 再下一层的代码不明白的可以去看一眼 Netty，过一遍 netty 的 quick start 再回来看毕竟好懂。</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                      // 发送消息并拿到返回结果。</span></span>
+<span class="line"><span style="color:#E1E4E8">                      sendResult </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">sendKernelImpl</span><span style="color:#E1E4E8">(msg, mq, communicationMode, sendCallback, topicPublishInfo, timeout </span><span style="color:#F97583">-</span><span style="color:#E1E4E8"> costTime);</span></span>
+<span class="line"><span style="color:#E1E4E8">                      endTimestamp </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> System.</span><span style="color:#B392F0">currentTimeMillis</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#79B8FF">                      this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">updateFaultItem</span><span style="color:#E1E4E8">(mq.</span><span style="color:#B392F0">getBrokerName</span><span style="color:#E1E4E8">(), endTimestamp </span><span style="color:#F97583">-</span><span style="color:#E1E4E8"> beginTimestampPrev, </span><span style="color:#79B8FF">false</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">                      // 不同模式下返回结果的处理</span></span>
+<span class="line"><span style="color:#F97583">                      switch</span><span style="color:#E1E4E8"> (communicationMode) {</span></span>
+<span class="line"><span style="color:#F97583">                          case</span><span style="color:#E1E4E8"> ASYNC</span><span style="color:#F97583">:</span><span style="color:#6A737D"> // 异步获取结果是利用 callback</span></span>
+<span class="line"><span style="color:#F97583">                              return</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">                          case</span><span style="color:#E1E4E8"> ONEWAY</span><span style="color:#F97583">:</span><span style="color:#6A737D"> // 单向发送不需要返回结果</span></span>
+<span class="line"><span style="color:#F97583">                              return</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">                          case</span><span style="color:#E1E4E8"> SYNC</span><span style="color:#F97583">:</span><span style="color:#6A737D">  // 这里是我们要看的同步</span></span>
+<span class="line"><span style="color:#F97583">                              if</span><span style="color:#E1E4E8"> (sendResult.</span><span style="color:#B392F0">getSendStatus</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">!=</span><span style="color:#E1E4E8"> SendStatus.SEND_OK) {</span></span>
+<span class="line"><span style="color:#6A737D">                                // 重试逻辑，这个变量名 =_=</span></span>
+<span class="line"><span style="color:#F97583">                                  if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQProducer.</span><span style="color:#B392F0">isRetryAnotherBrokerWhenNotStoreOK</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#F97583">                                      continue</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">                                  }</span></span>
+<span class="line"><span style="color:#E1E4E8">                              }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">                              return</span><span style="color:#E1E4E8"> sendResult;</span></span>
+<span class="line"><span style="color:#F97583">                          default:</span></span>
+<span class="line"><span style="color:#F97583">                              break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">                      }</span></span>
+<span class="line"><span style="color:#6A737D">                      // 后面都是异常的处理啥的</span></span>
+<span class="line"><span style="color:#E1E4E8">                  } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (RemotingException </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                      endTimestamp </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> System.</span><span style="color:#B392F0">currentTimeMillis</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#79B8FF">                      this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">updateFaultItem</span><span style="color:#E1E4E8">(mq.</span><span style="color:#B392F0">getBrokerName</span><span style="color:#E1E4E8">(), endTimestamp </span><span style="color:#F97583">-</span><span style="color:#E1E4E8"> beginTimestampPrev, </span><span style="color:#79B8FF">true</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">                      log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(String.</span><span style="color:#B392F0">format</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"sendKernelImpl exception, resend at once, InvokeID: %s, RT: %sms, Broker: %s"</span><span style="color:#E1E4E8">, invokeID, endTimestamp </span><span style="color:#F97583">-</span><span style="color:#E1E4E8"> beginTimestampPrev, mq), e);</span></span>
+<span class="line"><span style="color:#E1E4E8">                      log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(msg.</span><span style="color:#B392F0">toString</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">                      exception </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> e;</span></span>
+<span class="line"><span style="color:#F97583">                      continue</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">                  } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (MQClientException </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                      endTimestamp </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> System.</span><span style="color:#B392F0">currentTimeMillis</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#79B8FF">                      this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">updateFaultItem</span><span style="color:#E1E4E8">(mq.</span><span style="color:#B392F0">getBrokerName</span><span style="color:#E1E4E8">(), endTimestamp </span><span style="color:#F97583">-</span><span style="color:#E1E4E8"> beginTimestampPrev, </span><span style="color:#79B8FF">true</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">                      log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(String.</span><span style="color:#B392F0">format</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"sendKernelImpl exception, resend at once, InvokeID: %s, RT: %sms, Broker: %s"</span><span style="color:#E1E4E8">, invokeID, endTimestamp </span><span style="color:#F97583">-</span><span style="color:#E1E4E8"> beginTimestampPrev, mq), e);</span></span>
+<span class="line"><span style="color:#E1E4E8">                      log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(msg.</span><span style="color:#B392F0">toString</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">                      exception </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> e;</span></span>
+<span class="line"><span style="color:#F97583">                      continue</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">                  } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (MQBrokerException </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                      endTimestamp </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> System.</span><span style="color:#B392F0">currentTimeMillis</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#79B8FF">                      this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">updateFaultItem</span><span style="color:#E1E4E8">(mq.</span><span style="color:#B392F0">getBrokerName</span><span style="color:#E1E4E8">(), endTimestamp </span><span style="color:#F97583">-</span><span style="color:#E1E4E8"> beginTimestampPrev, </span><span style="color:#79B8FF">true</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">                      log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(String.</span><span style="color:#B392F0">format</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"sendKernelImpl exception, resend at once, InvokeID: %s, RT: %sms, Broker: %s"</span><span style="color:#E1E4E8">, invokeID, endTimestamp </span><span style="color:#F97583">-</span><span style="color:#E1E4E8"> beginTimestampPrev, mq), e);</span></span>
+<span class="line"><span style="color:#E1E4E8">                      log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(msg.</span><span style="color:#B392F0">toString</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">                      exception </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> e;</span></span>
+<span class="line"><span style="color:#F97583">                      if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQProducer.</span><span style="color:#B392F0">getRetryResponseCodes</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">contains</span><span style="color:#E1E4E8">(e.</span><span style="color:#B392F0">getResponseCode</span><span style="color:#E1E4E8">())) {</span></span>
+<span class="line"><span style="color:#F97583">                          continue</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">                      } </span><span style="color:#F97583">else</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#F97583">                          if</span><span style="color:#E1E4E8"> (sendResult </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#F97583">                              return</span><span style="color:#E1E4E8"> sendResult;</span></span>
+<span class="line"><span style="color:#E1E4E8">                          }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">                          throw</span><span style="color:#E1E4E8"> e;</span></span>
+<span class="line"><span style="color:#E1E4E8">                      }</span></span>
+<span class="line"><span style="color:#E1E4E8">                  } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (InterruptedException </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                      endTimestamp </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> System.</span><span style="color:#B392F0">currentTimeMillis</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#79B8FF">                      this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">updateFaultItem</span><span style="color:#E1E4E8">(mq.</span><span style="color:#B392F0">getBrokerName</span><span style="color:#E1E4E8">(), endTimestamp </span><span style="color:#F97583">-</span><span style="color:#E1E4E8"> beginTimestampPrev, </span><span style="color:#79B8FF">false</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">                      log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(String.</span><span style="color:#B392F0">format</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"sendKernelImpl exception, throw exception, InvokeID: %s, RT: %sms, Broker: %s"</span><span style="color:#E1E4E8">, invokeID, endTimestamp </span><span style="color:#F97583">-</span><span style="color:#E1E4E8"> beginTimestampPrev, mq), e);</span></span>
+<span class="line"><span style="color:#E1E4E8">                      log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(msg.</span><span style="color:#B392F0">toString</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">                      log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"sendKernelImpl exception"</span><span style="color:#E1E4E8">, e);</span></span>
+<span class="line"><span style="color:#E1E4E8">                      log.</span><span style="color:#B392F0">warn</span><span style="color:#E1E4E8">(msg.</span><span style="color:#B392F0">toString</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#F97583">                      throw</span><span style="color:#E1E4E8"> e;</span></span>
+<span class="line"><span style="color:#E1E4E8">                  }</span></span>
+<span class="line"><span style="color:#E1E4E8">              } </span><span style="color:#F97583">else</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#F97583">                  break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">              }</span></span>
+<span class="line"><span style="color:#E1E4E8">          }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">          if</span><span style="color:#E1E4E8"> (sendResult </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#F97583">              return</span><span style="color:#E1E4E8"> sendResult;</span></span>
+<span class="line"><span style="color:#E1E4E8">          }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">          String info </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> String.</span><span style="color:#B392F0">format</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"Send [%d] times, still failed, cost [%d]ms, Topic: %s, BrokersSent: %s"</span><span style="color:#E1E4E8">,</span></span>
+<span class="line"><span style="color:#E1E4E8">              times,</span></span>
+<span class="line"><span style="color:#E1E4E8">              System.</span><span style="color:#B392F0">currentTimeMillis</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">-</span><span style="color:#E1E4E8"> beginTimestampFirst,</span></span>
+<span class="line"><span style="color:#E1E4E8">              msg.</span><span style="color:#B392F0">getTopic</span><span style="color:#E1E4E8">(),</span></span>
+<span class="line"><span style="color:#E1E4E8">              Arrays.</span><span style="color:#B392F0">toString</span><span style="color:#E1E4E8">(brokersSent));</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">          info </span><span style="color:#F97583">+=</span><span style="color:#E1E4E8"> FAQUrl.</span><span style="color:#B392F0">suggestTodo</span><span style="color:#E1E4E8">(FAQUrl.SEND_MSG_FAILED);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">          MQClientException mqClientException </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> MQClientException</span><span style="color:#E1E4E8">(info, exception);</span></span>
+<span class="line"><span style="color:#F97583">          if</span><span style="color:#E1E4E8"> (callTimeout) {</span></span>
+<span class="line"><span style="color:#F97583">              throw</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> RemotingTooMuchRequestException</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"sendDefaultImpl call timeout"</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">          }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">          if</span><span style="color:#E1E4E8"> (exception </span><span style="color:#F97583">instanceof</span><span style="color:#E1E4E8"> MQBrokerException) {</span></span>
+<span class="line"><span style="color:#E1E4E8">              mqClientException.</span><span style="color:#B392F0">setResponseCode</span><span style="color:#E1E4E8">(((MQBrokerException) exception).</span><span style="color:#B392F0">getResponseCode</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">          } </span><span style="color:#F97583">else</span><span style="color:#F97583"> if</span><span style="color:#E1E4E8"> (exception </span><span style="color:#F97583">instanceof</span><span style="color:#E1E4E8"> RemotingConnectException) {</span></span>
+<span class="line"><span style="color:#E1E4E8">              mqClientException.</span><span style="color:#B392F0">setResponseCode</span><span style="color:#E1E4E8">(ClientErrorCode.CONNECT_BROKER_EXCEPTION);</span></span>
+<span class="line"><span style="color:#E1E4E8">          } </span><span style="color:#F97583">else</span><span style="color:#F97583"> if</span><span style="color:#E1E4E8"> (exception </span><span style="color:#F97583">instanceof</span><span style="color:#E1E4E8"> RemotingTimeoutException) {</span></span>
+<span class="line"><span style="color:#E1E4E8">              mqClientException.</span><span style="color:#B392F0">setResponseCode</span><span style="color:#E1E4E8">(ClientErrorCode.ACCESS_BROKER_TIMEOUT);</span></span>
+<span class="line"><span style="color:#E1E4E8">          } </span><span style="color:#F97583">else</span><span style="color:#F97583"> if</span><span style="color:#E1E4E8"> (exception </span><span style="color:#F97583">instanceof</span><span style="color:#E1E4E8"> MQClientException) {</span></span>
+<span class="line"><span style="color:#E1E4E8">              mqClientException.</span><span style="color:#B392F0">setResponseCode</span><span style="color:#E1E4E8">(ClientErrorCode.BROKER_NOT_EXIST_EXCEPTION);</span></span>
+<span class="line"><span style="color:#E1E4E8">          }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">          throw</span><span style="color:#E1E4E8"> mqClientException;</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#B392F0">      validateNameServerSetting</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">      throw</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> MQClientException</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"No route info of this topic: "</span><span style="color:#F97583"> +</span><span style="color:#E1E4E8"> msg.</span><span style="color:#B392F0">getTopic</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">+</span><span style="color:#E1E4E8"> FAQUrl.</span><span style="color:#B392F0">suggestTodo</span><span style="color:#E1E4E8">(FAQUrl.NO_TOPIC_ROUTE_INFO),</span></span>
+<span class="line"><span style="color:#79B8FF">          null</span><span style="color:#E1E4E8">).</span><span style="color:#B392F0">setResponseCode</span><span style="color:#E1E4E8">(ClientErrorCode.NOT_FOUND_TOPIC_EXCEPTION);</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span></code></pre>
+<p>到此 <code>producer.send()</code> 的源码分析告一段落。</p>
+<p>前面说过，发送消息支持三种模式，同步、异步、单向。
+从前面的代码中我们可以发现，无论那种，最终具体实现都是 <code>defaultMQProducerImpl::sendDefaultImpl()</code> 里完成的。同步和异步的区别主要是入参的不同以及异步需要 callback 获取返回结果。而单向跟同步一个逻辑，只不过返回值被无视了。</p>
+<p>文章最后稍微再补充一些关于 <code>defaultMQProducerImpl</code> 的内容。</p>
+<p>发送消息这里还有一个可以看一下，批量发送消息，也就是 <code>DefaultMQProducer::batch()</code>方法.</p>
+<h4 id="defaultmqproducerbatch">DefaultMQProducer::batch()`</h4>
+<p>批量其实就是给单次发送的处理流程外面加了层循环。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">private</span><span style="color:#E1E4E8"> MessageBatch </span><span style="color:#B392F0">batch</span><span style="color:#E1E4E8">(Collection</span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8">Message</span><span style="color:#F97583">></span><span style="color:#E1E4E8"> msgs) throws MQClientException {</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // MessageBatch 内部结构就是 List&#x3C;Message> messages;</span></span>
+<span class="line"><span style="color:#E1E4E8">      MessageBatch msgBatch;</span></span>
+<span class="line"><span style="color:#F97583">      try</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#6A737D">          // 这里 generateFromList 其实主要是对消息集合进行过滤</span></span>
+<span class="line"><span style="color:#6A737D">          // 不满足批量发送条件会直接抛异常 注意跟后面的 Validators.checkMessage 进行区分</span></span>
+<span class="line"><span style="color:#E1E4E8">          msgBatch </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> MessageBatch.</span><span style="color:#B392F0">generateFromList</span><span style="color:#E1E4E8">(msgs);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">          for</span><span style="color:#E1E4E8"> (Message message </span><span style="color:#F97583">:</span><span style="color:#E1E4E8"> msgBatch) {</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">              // 校验消息合法性 非批量发送也有这一步</span></span>
+<span class="line"><span style="color:#E1E4E8">              Validators.</span><span style="color:#B392F0">checkMessage</span><span style="color:#E1E4E8">(message, </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">              // 在 Message.properties 里添加一组 kv 参数</span></span>
+<span class="line"><span style="color:#6A737D">              // UNIQ_KEY：具体的key值，就通过 ip + host + 类加载的 hashcode 啥的有兴趣自己去看</span></span>
+<span class="line"><span style="color:#E1E4E8">              MessageClientIDSetter.</span><span style="color:#B392F0">setUniqID</span><span style="color:#E1E4E8">(message);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">              // 设置 topic，非批量发送也有这一步</span></span>
+<span class="line"><span style="color:#E1E4E8">              message.</span><span style="color:#B392F0">setTopic</span><span style="color:#E1E4E8">(</span><span style="color:#B392F0">withNamespace</span><span style="color:#E1E4E8">(message.</span><span style="color:#B392F0">getTopic</span><span style="color:#E1E4E8">()));</span></span>
+<span class="line"><span style="color:#E1E4E8">          }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">          // 这里 msgBatch.encode() 就是对整个 messageList 进行 encode。</span></span>
+<span class="line"><span style="color:#6A737D">          // 具体细节下面展开说</span></span>
+<span class="line"><span style="color:#E1E4E8">          msgBatch.</span><span style="color:#B392F0">setBody</span><span style="color:#E1E4E8">(msgBatch.</span><span style="color:#B392F0">encode</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">      } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (Exception </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#F97583">          throw</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> MQClientException</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"Failed to initiate the MessageBatch"</span><span style="color:#E1E4E8">, e);</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"><span style="color:#E1E4E8">      msgBatch.</span><span style="color:#B392F0">setTopic</span><span style="color:#E1E4E8">(</span><span style="color:#B392F0">withNamespace</span><span style="color:#E1E4E8">(msgBatch.</span><span style="color:#B392F0">getTopic</span><span style="color:#E1E4E8">()));</span></span>
+<span class="line"><span style="color:#F97583">      return</span><span style="color:#E1E4E8"> msgBatch;</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span></code></pre>
+<p>通过代码可以看出<code>batch()</code>方法的逻辑就是把所有 message 加好对应的标记，之后批量 encode，然后存放到<code>msgBatch.setBody</code>等待发送。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">  // msgBatch.encode() 就是调用 MessageDecoder.encodeMessages()</span></span>
+<span class="line"><span style="color:#F97583">  public</span><span style="color:#F97583"> static</span><span style="color:#F97583"> byte</span><span style="color:#E1E4E8">[] </span><span style="color:#B392F0">encodeMessages</span><span style="color:#E1E4E8">(List</span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8">Message</span><span style="color:#F97583">></span><span style="color:#E1E4E8"> messages) {</span></span>
+<span class="line"><span style="color:#6A737D">      //TODO refactor, accumulate in one buffer, avoid copies</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // 那个 TODO 是源码里的，无视掉就好了</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // 创建一个 buffer list 用来存 encode 之后的 message。</span></span>
+<span class="line"><span style="color:#E1E4E8">      List&#x3C;</span><span style="color:#F97583">byte</span><span style="color:#E1E4E8">[]> encodedMessages </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#E1E4E8"> ArrayList&#x3C;</span><span style="color:#F97583">byte</span><span style="color:#E1E4E8">[]>(messages.</span><span style="color:#B392F0">size</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#6A737D">      // 目前还不知道所有 message 加起来一共占用多大内存，所以初始化为0.</span></span>
+<span class="line"><span style="color:#F97583">      int</span><span style="color:#E1E4E8"> allSize </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> 0</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // 这个循环，首先对 msg 逐条 encode。</span></span>
+<span class="line"><span style="color:#6A737D">      // 然后把 encode 完的 msg 存到 buffer list里</span></span>
+<span class="line"><span style="color:#6A737D">      // 之后累加计算所有 msg 最终需要多大的 buffer / 也就是内存。</span></span>
+<span class="line"><span style="color:#F97583">      for</span><span style="color:#E1E4E8"> (Message message </span><span style="color:#F97583">:</span><span style="color:#E1E4E8"> messages) {</span></span>
+<span class="line"><span style="color:#F97583">          byte</span><span style="color:#E1E4E8">[] tmp </span><span style="color:#F97583">=</span><span style="color:#B392F0"> encodeMessage</span><span style="color:#E1E4E8">(message);</span></span>
+<span class="line"><span style="color:#E1E4E8">          encodedMessages.</span><span style="color:#B392F0">add</span><span style="color:#E1E4E8">(tmp);</span></span>
+<span class="line"><span style="color:#E1E4E8">          allSize </span><span style="color:#F97583">+=</span><span style="color:#E1E4E8"> tmp.length;</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // 按照计算出的 size 分配内存</span></span>
+<span class="line"><span style="color:#F97583">      byte</span><span style="color:#E1E4E8">[] allBytes </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#F97583"> byte</span><span style="color:#E1E4E8">[allSize];</span></span>
+<span class="line"><span style="color:#F97583">      int</span><span style="color:#E1E4E8"> pos </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> 0</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#6A737D">      /* 通过 System.arraycopy 来将前面 buff list，</span></span>
+<span class="line"><span style="color:#6A737D">      也就是 encodedMessages，中的数据复制到 allBytes 中，</span></span>
+<span class="line"><span style="color:#6A737D">      这个 allBytes 就是之后 msgBatch.setBody()的参数。</span></span>
+<span class="line"><span style="color:#6A737D">      */</span></span>
+<span class="line"><span style="color:#F97583">      for</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">byte</span><span style="color:#E1E4E8">[] bytes </span><span style="color:#F97583">:</span><span style="color:#E1E4E8"> encodedMessages) {</span></span>
+<span class="line"><span style="color:#E1E4E8">          System.</span><span style="color:#B392F0">arraycopy</span><span style="color:#E1E4E8">(bytes, </span><span style="color:#79B8FF">0</span><span style="color:#E1E4E8">, allBytes, pos, bytes.length);</span></span>
+<span class="line"><span style="color:#E1E4E8">          pos </span><span style="color:#F97583">+=</span><span style="color:#E1E4E8"> bytes.length;</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"><span style="color:#F97583">      return</span><span style="color:#E1E4E8"> allBytes;</span></span>
+<span class="line"><span style="color:#E1E4E8">  }</span></span></code></pre>
+<h3 id="defaultmqproducerimpl">DefaultMQProducerImpl</h3>
+<p>接下来我们来看看 <code>DefaultMQProducerImpl</code> 类提供的各种具体实现，不过还是老样子，先看属性和构造方法。</p>
+<ul>
+<li>
+<p>属性</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">   // 随机数</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#F97583"> final</span><span style="color:#E1E4E8"> Random random </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> Random</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#6A737D">   // 外层的壳子</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#F97583"> final</span><span style="color:#E1E4E8"> DefaultMQProducer defaultMQProducer;</span></span>
+<span class="line"><span style="color:#6A737D">   // 之前 intro 里面提过，Producer 本地是有缓存 topic 的路由信息的，就是存在这里。</span></span>
+<span class="line"><span style="color:#6A737D">   //本地路由信息表。key: Topic, Value: TopicPublishInfo</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#F97583"> final</span><span style="color:#E1E4E8"> ConcurrentMap</span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8">String</span><span style="color:#6A737D">/* topic */</span><span style="color:#E1E4E8">, TopicPublishInfo</span><span style="color:#F97583">></span><span style="color:#E1E4E8"> topicPublishInfoTable </span><span style="color:#F97583">=</span></span>
+<span class="line"><span style="color:#F97583">       new</span><span style="color:#E1E4E8"> ConcurrentHashMap&#x3C;</span><span style="color:#F97583">String</span><span style="color:#E1E4E8">, </span><span style="color:#F97583">TopicPublishInfo</span><span style="color:#E1E4E8">>();</span></span>
+<span class="line"><span style="color:#6A737D">   // 存 hook 的 list      </span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#F97583"> final</span><span style="color:#E1E4E8"> ArrayList&#x3C;</span><span style="color:#F97583">SendMessageHook</span><span style="color:#E1E4E8">> sendMessageHookList </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#E1E4E8"> ArrayList&#x3C;</span><span style="color:#F97583">SendMessageHook</span><span style="color:#E1E4E8">>();      </span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#F97583"> final</span><span style="color:#E1E4E8"> ArrayList&#x3C;</span><span style="color:#F97583">EndTransactionHook</span><span style="color:#E1E4E8">> endTransactionHookList </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#E1E4E8"> ArrayList&#x3C;</span><span style="color:#F97583">EndTransactionHook</span><span style="color:#E1E4E8">>();</span></span>
+<span class="line"><span style="color:#6A737D">   // hook ，支持两个阶段，request 之前 和 request 之后</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#F97583"> final</span><span style="color:#E1E4E8"> RPCHook rpcHook;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">   // 异步发送时用的 workQueue 和 Executor</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#F97583"> final</span><span style="color:#E1E4E8"> BlockingQueue&#x3C;</span><span style="color:#F97583">Runnable</span><span style="color:#E1E4E8">> asyncSenderThreadPoolQueue;</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#F97583"> final</span><span style="color:#E1E4E8"> ExecutorService defaultAsyncSenderExecutor;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">   // 定时任务的 Executor</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#F97583"> final</span><span style="color:#E1E4E8"> ScheduledExecutorService scheduledExecutorService </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> Executors.</span><span style="color:#B392F0">newSingleThreadScheduledExecutor</span><span style="color:#E1E4E8">(r </span><span style="color:#F97583">-></span><span style="color:#F97583"> new</span><span style="color:#B392F0"> Thread</span><span style="color:#E1E4E8">(r, </span><span style="color:#9ECBFF">"RequestHouseKeepingService"</span><span style="color:#E1E4E8">));</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">   // 这俩也是一套 workQueue + Executor。</span></span>
+<span class="line"><span style="color:#F97583">   protected</span><span style="color:#E1E4E8"> BlockingQueue&#x3C;</span><span style="color:#F97583">Runnable</span><span style="color:#E1E4E8">> checkRequestQueue;</span></span>
+<span class="line"><span style="color:#F97583">   protected</span><span style="color:#E1E4E8"> ExecutorService checkExecutor;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">   // 状态字段 代表 instance 刚刚创建</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#E1E4E8"> ServiceState serviceState </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> ServiceState.CREATE_JUST;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">   // instance</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#E1E4E8"> MQClientInstance mQClientFactory;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#E1E4E8"> ArrayList&#x3C;</span><span style="color:#F97583">CheckForbiddenHook</span><span style="color:#E1E4E8">> checkForbiddenHookList </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#E1E4E8"> ArrayList&#x3C;</span><span style="color:#F97583">CheckForbiddenHook</span><span style="color:#E1E4E8">>();</span></span>
+<span class="line"><span style="color:#6A737D">   // 压缩级别</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#F97583"> int</span><span style="color:#E1E4E8"> zipCompressLevel </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> Integer.</span><span style="color:#B392F0">parseInt</span><span style="color:#E1E4E8">(System.</span><span style="color:#B392F0">getProperty</span><span style="color:#E1E4E8">(MixAll.MESSAGE_COMPRESS_LEVEL, </span><span style="color:#9ECBFF">"5"</span><span style="color:#E1E4E8">));</span></span>
+<span class="line"><span style="color:#6A737D">   // 失败策略</span></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#E1E4E8"> MQFaultStrategy mqFaultStrategy </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> MQFaultStrategy</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">   private</span><span style="color:#E1E4E8"> ExecutorService asyncSenderExecutor;</span></span></code></pre>
+</li>
+<li>
+<p>构造方法</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583">  public</span><span style="color:#B392F0"> DefaultMQProducerImpl</span><span style="color:#E1E4E8">(</span><span style="color:#F97583">final</span><span style="color:#E1E4E8"> DefaultMQProducer defaultMQProducer, RPCHook rpcHook) {</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.defaultMQProducer </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> defaultMQProducer;</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.rpcHook </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> rpcHook;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // 下面就是创建 workQueue 和 ThreadPoolExecutor  </span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.asyncSenderThreadPoolQueue </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#E1E4E8"> LinkedBlockingQueue&#x3C;</span><span style="color:#F97583">Runnable</span><span style="color:#E1E4E8">>(</span><span style="color:#79B8FF">50000</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#79B8FF">        this</span><span style="color:#E1E4E8">.defaultAsyncSenderExecutor </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> ThreadPoolExecutor</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#E1E4E8">            Runtime.</span><span style="color:#B392F0">getRuntime</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">availableProcessors</span><span style="color:#E1E4E8">(),</span></span>
+<span class="line"><span style="color:#E1E4E8">            Runtime.</span><span style="color:#B392F0">getRuntime</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">availableProcessors</span><span style="color:#E1E4E8">(),</span></span>
+<span class="line"><span style="color:#79B8FF">            1000</span><span style="color:#F97583"> *</span><span style="color:#79B8FF"> 60</span><span style="color:#E1E4E8">,</span></span>
+<span class="line"><span style="color:#E1E4E8">            TimeUnit.MILLISECONDS,</span></span>
+<span class="line"><span style="color:#79B8FF">            this</span><span style="color:#E1E4E8">.asyncSenderThreadPoolQueue,</span></span>
+<span class="line"><span style="color:#F97583">            new</span><span style="color:#B392F0"> ThreadFactory</span><span style="color:#E1E4E8">() {</span></span>
+<span class="line"><span style="color:#F97583">                private</span><span style="color:#E1E4E8"> AtomicInteger threadIndex </span><span style="color:#F97583">=</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> AtomicInteger</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">0</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">                @</span><span style="color:#F97583">Override</span></span>
+<span class="line"><span style="color:#F97583">                public</span><span style="color:#E1E4E8"> Thread </span><span style="color:#B392F0">newThread</span><span style="color:#E1E4E8">(Runnable </span><span style="color:#FFAB70">r</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#F97583">                    return</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> Thread</span><span style="color:#E1E4E8">(r, </span><span style="color:#9ECBFF">"AsyncSenderExecutor_"</span><span style="color:#F97583"> +</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.threadIndex.</span><span style="color:#B392F0">incrementAndGet</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">                }</span></span>
+<span class="line"><span style="color:#E1E4E8">            });</span></span>
+<span class="line"><span style="color:#E1E4E8">    }</span></span>
+<span class="line"></span></code></pre>
+</li>
+<li>
+<p>tryToFindTopicPublishInfo 方法</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#F97583"> private</span><span style="color:#E1E4E8"> TopicPublishInfo </span><span style="color:#B392F0">tryToFindTopicPublishInfo</span><span style="color:#E1E4E8">(</span><span style="color:#F97583">final</span><span style="color:#E1E4E8"> String topic) {</span></span>
+<span class="line"><span style="color:#6A737D">      // 从本地路由信息表里，根据 topic 取出对应的本地路由信息</span></span>
+<span class="line"><span style="color:#E1E4E8">     TopicPublishInfo topicPublishInfo </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.topicPublishInfoTable.</span><span style="color:#B392F0">get</span><span style="color:#E1E4E8">(topic);</span></span>
+<span class="line"><span style="color:#F97583">     if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">null</span><span style="color:#F97583"> ==</span><span style="color:#E1E4E8"> topicPublishInfo </span><span style="color:#F97583">||</span><span style="color:#F97583"> !</span><span style="color:#E1E4E8">topicPublishInfo.</span><span style="color:#B392F0">ok</span><span style="color:#E1E4E8">()) { </span><span style="color:#6A737D">// 如果 topic 的路由信息不存在</span></span>
+<span class="line"><span style="color:#6A737D">         // 保护代码        </span></span>
+<span class="line"><span style="color:#79B8FF">         this</span><span style="color:#E1E4E8">.topicPublishInfoTable.</span><span style="color:#B392F0">putIfAbsent</span><span style="color:#E1E4E8">(topic, </span><span style="color:#F97583">new</span><span style="color:#B392F0"> TopicPublishInfo</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">         // 从 NameServer 上拉数据，更新本地路由信息表以及一系列相关信息。</span></span>
+<span class="line"><span style="color:#6A737D">         // 这个方法是线程安全的。 这个展开也超长，有兴趣可以自己看一下</span></span>
+<span class="line"><span style="color:#79B8FF">         this</span><span style="color:#E1E4E8">.mQClientFactory.</span><span style="color:#B392F0">updateTopicRouteInfoFromNameServer</span><span style="color:#E1E4E8">(topic);</span></span>
+<span class="line"><span style="color:#6A737D">         // 更新完本地路由信息表后重新取出 topic 的路由信息</span></span>
+<span class="line"><span style="color:#E1E4E8">         topicPublishInfo </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.topicPublishInfoTable.</span><span style="color:#B392F0">get</span><span style="color:#E1E4E8">(topic);</span></span>
+<span class="line"><span style="color:#E1E4E8">     }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">     // 路由信息存在，则直接返回。</span></span>
+<span class="line"><span style="color:#F97583">     if</span><span style="color:#E1E4E8"> (topicPublishInfo.</span><span style="color:#B392F0">isHaveTopicRouterInfo</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">||</span><span style="color:#E1E4E8"> topicPublishInfo.</span><span style="color:#B392F0">ok</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#F97583">         return</span><span style="color:#E1E4E8"> topicPublishInfo;</span></span>
+<span class="line"><span style="color:#E1E4E8">     } </span><span style="color:#F97583">else</span><span style="color:#E1E4E8"> { </span><span style="color:#6A737D">// 还不存在，再次去 broker 更新</span></span>
+<span class="line"><span style="color:#79B8FF">         this</span><span style="color:#E1E4E8">.mQClientFactory.</span><span style="color:#B392F0">updateTopicRouteInfoFromNameServer</span><span style="color:#E1E4E8">(topic, </span><span style="color:#79B8FF">true</span><span style="color:#E1E4E8">, </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQProducer);</span></span>
+<span class="line"><span style="color:#E1E4E8">         topicPublishInfo </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.topicPublishInfoTable.</span><span style="color:#B392F0">get</span><span style="color:#E1E4E8">(topic);</span></span>
+<span class="line"><span style="color:#F97583">         return</span><span style="color:#E1E4E8"> topicPublishInfo;</span></span>
+<span class="line"><span style="color:#E1E4E8">     }</span></span>
+<span class="line"><span style="color:#E1E4E8"> }</span></span></code></pre>
+</li>
+<li>
+<p>sendKernelImpl</p>
+<p>这里就是前面说的 producer.send() 方法</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// 这个可就太长了，只贴 switch 这段</span></span>
+<span class="line"><span style="color:#F97583">switch</span><span style="color:#E1E4E8"> (communicationMode) {</span></span>
+<span class="line"><span style="color:#F97583">    case</span><span style="color:#E1E4E8"> ASYNC</span><span style="color:#F97583">:</span><span style="color:#6A737D"> // 异步</span></span>
+<span class="line"><span style="color:#E1E4E8">        Message tmpMessage </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> msg;</span></span>
+<span class="line"><span style="color:#F97583">        boolean</span><span style="color:#E1E4E8"> messageCloned </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> false</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">        if</span><span style="color:#E1E4E8"> (msgBodyCompressed) {</span></span>
+<span class="line"><span style="color:#6A737D">            //If msg body was compressed, msgbody should be reset using prevBody.</span></span>
+<span class="line"><span style="color:#6A737D">            //Clone new message using commpressed message body and recover origin massage.</span></span>
+<span class="line"><span style="color:#6A737D">            //Fix bug:https://github.com/apache/rocketmq-externals/issues/66</span></span>
+<span class="line"><span style="color:#E1E4E8">            tmpMessage </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> MessageAccessor.</span><span style="color:#B392F0">cloneMessage</span><span style="color:#E1E4E8">(msg);</span></span>
+<span class="line"><span style="color:#E1E4E8">            messageCloned </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> true</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">            msg.</span><span style="color:#B392F0">setBody</span><span style="color:#E1E4E8">(prevBody);</span></span>
+<span class="line"><span style="color:#E1E4E8">        }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#F97583">        if</span><span style="color:#E1E4E8"> (topicWithNamespace) {</span></span>
+<span class="line"><span style="color:#F97583">            if</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#E1E4E8">messageCloned) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                tmpMessage </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> MessageAccessor.</span><span style="color:#B392F0">cloneMessage</span><span style="color:#E1E4E8">(msg);</span></span>
+<span class="line"><span style="color:#E1E4E8">                messageCloned </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> true</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">            }</span></span>
+<span class="line"><span style="color:#E1E4E8">            msg.</span><span style="color:#B392F0">setTopic</span><span style="color:#E1E4E8">(NamespaceUtil.</span><span style="color:#B392F0">withoutNamespace</span><span style="color:#E1E4E8">(msg.</span><span style="color:#B392F0">getTopic</span><span style="color:#E1E4E8">(), </span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.defaultMQProducer.</span><span style="color:#B392F0">getNamespace</span><span style="color:#E1E4E8">()));</span></span>
+<span class="line"><span style="color:#E1E4E8">        }</span></span>
+<span class="line"><span style="color:#6A737D">        // 超时判断</span></span>
+<span class="line"><span style="color:#F97583">        long</span><span style="color:#E1E4E8"> costTimeAsync </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> System.</span><span style="color:#B392F0">currentTimeMillis</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">-</span><span style="color:#E1E4E8"> beginStartTime;</span></span>
+<span class="line"><span style="color:#F97583">        if</span><span style="color:#E1E4E8"> (timeout </span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8"> costTimeAsync) {</span></span>
+<span class="line"><span style="color:#F97583">            throw</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> RemotingTooMuchRequestException</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"sendKernelImpl call timeout"</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">        }</span></span>
+<span class="line"><span style="color:#E1E4E8">        sendResult </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.mQClientFactory.</span><span style="color:#B392F0">getMQClientAPIImpl</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">sendMessage</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#E1E4E8">            brokerAddr,</span></span>
+<span class="line"><span style="color:#E1E4E8">            mq.</span><span style="color:#B392F0">getBrokerName</span><span style="color:#E1E4E8">(),</span></span>
+<span class="line"><span style="color:#E1E4E8">            tmpMessage,</span></span>
+<span class="line"><span style="color:#E1E4E8">            requestHeader,</span></span>
+<span class="line"><span style="color:#E1E4E8">            timeout </span><span style="color:#F97583">-</span><span style="color:#E1E4E8"> costTimeAsync,</span></span>
+<span class="line"><span style="color:#E1E4E8">            communicationMode,</span></span>
+<span class="line"><span style="color:#E1E4E8">            sendCallback,</span></span>
+<span class="line"><span style="color:#E1E4E8">            topicPublishInfo,</span></span>
+<span class="line"><span style="color:#79B8FF">            this</span><span style="color:#E1E4E8">.mQClientFactory,</span></span>
+<span class="line"><span style="color:#79B8FF">            this</span><span style="color:#E1E4E8">.defaultMQProducer.</span><span style="color:#B392F0">getRetryTimesWhenSendAsyncFailed</span><span style="color:#E1E4E8">(),</span></span>
+<span class="line"><span style="color:#E1E4E8">            context,</span></span>
+<span class="line"><span style="color:#79B8FF">            this</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#F97583">        break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">    case</span><span style="color:#E1E4E8"> ONEWAY</span><span style="color:#F97583">:</span></span>
+<span class="line"><span style="color:#F97583">    case</span><span style="color:#E1E4E8"> SYNC</span><span style="color:#F97583">:</span></span>
+<span class="line"><span style="color:#F97583">        long</span><span style="color:#E1E4E8"> costTimeSync </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> System.</span><span style="color:#B392F0">currentTimeMillis</span><span style="color:#E1E4E8">() </span><span style="color:#F97583">-</span><span style="color:#E1E4E8"> beginStartTime;</span></span>
+<span class="line"><span style="color:#F97583">        if</span><span style="color:#E1E4E8"> (timeout </span><span style="color:#F97583">&#x3C;</span><span style="color:#E1E4E8"> costTimeSync) {</span></span>
+<span class="line"><span style="color:#F97583">            throw</span><span style="color:#F97583"> new</span><span style="color:#B392F0"> RemotingTooMuchRequestException</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"sendKernelImpl call timeout"</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">        }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">        // 同步发送消息。</span></span>
+<span class="line"><span style="color:#E1E4E8">        sendResult </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.mQClientFactory.</span><span style="color:#B392F0">getMQClientAPIImpl</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">sendMessage</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#E1E4E8">            brokerAddr,</span></span>
+<span class="line"><span style="color:#E1E4E8">            mq.</span><span style="color:#B392F0">getBrokerName</span><span style="color:#E1E4E8">(),</span></span>
+<span class="line"><span style="color:#E1E4E8">            msg,</span></span>
+<span class="line"><span style="color:#E1E4E8">            requestHeader,</span></span>
+<span class="line"><span style="color:#E1E4E8">            timeout </span><span style="color:#F97583">-</span><span style="color:#E1E4E8"> costTimeSync,</span></span>
+<span class="line"><span style="color:#E1E4E8">            communicationMode,</span></span>
+<span class="line"><span style="color:#E1E4E8">            context,</span></span>
+<span class="line"><span style="color:#79B8FF">            this</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#F97583">        break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">    default:</span></span>
+<span class="line"><span style="color:#F97583">        assert</span><span style="color:#79B8FF"> false</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#F97583">        break</span><span style="color:#E1E4E8">;</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span></code></pre>
+<p>有兴趣的话可以从 <code>this.mQClientFactory.getMQClientAPIImpl()</code> 方法继续往下看，
+再下面一层就是 netty 层了，如何封装 request/response，header/body，api 怎么写什么的。
+最终你应该能找到对 <code>NettyRemotingAbstract::invokeSyncImpl()</code> 方法的调用，这个方法
+里就能看到熟悉的 <code>channel.writeAndFlush(request)</code>。</p>
+</li>
+</ul>
+<h2 id="总结">总结</h2>
+<p>本文以跟随 <code>producer.send()</code> 为主线，通过对源码进行跟踪来了解 producer 发送消息背后的整体逻辑和流程。</p>
+<p>PS. RocketMQ 的源码是真的很难读，后面的篇幅会进一步省略一些与主线逻辑关系不大的代码片段。</p></div><footer class="article-foot"><nav class="pager" aria-label="上一篇 / 下一篇"><a href="/docs/message-queue/rocketmq/intro/"><span class="pager__label">上一篇</span><span class="pager__title">RocketMQ 源码分析-概述</span></a><a href="/docs/message-queue/rocketmq/namesrv/"><span class="pager__label">下一篇</span><span class="pager__title">RocketMQ 源码分析-NameSrv</span></a></nav><p class="copyright">本文版权归 lament-z 所有，转载请注明出处。 · https://blog.lament-z.com</p></footer></article><nav class="toc" data-toc aria-label="文章目录"><p class="toc__label">目录</p><ol><li class="depth-2"><a href="#前置要求" data-toc-link="前置要求">前置要求</a></li><li class="depth-2"><a href="#源码分析" data-toc-link="源码分析">源码分析</a></li><li class="depth-3"><a href="#从发送消息开始" data-toc-link="从发送消息开始">从发送消息开始</a></li><li class="depth-3"><a href="#producerstart" data-toc-link="producerstart">producer.start()</a></li><li class="depth-3"><a href="#producersendmessage-msg" data-toc-link="producersendmessage-msg">producer.send(Message msg)</a></li><li class="depth-3"><a href="#defaultmqproducerimpl" data-toc-link="defaultmqproducerimpl">DefaultMQProducerImpl</a></li><li class="depth-2"><a href="#总结" data-toc-link="总结">总结</a></li></ol></nav><script type="module">var e=document.querySelector(`[data-toc]`),t=Array.from(document.querySelectorAll(`[data-toc-link]`));if(e&&t.length>0){let e=t.map(e=>document.getElementById(e.dataset.tocLink??``)).filter(e=>!!e),n=e=>{for(let n of t)n.classList.toggle(`is-active`,n.dataset.tocLink===e)},r=0,i=()=>{r=0;let t=e[0]?.id??``;for(let n of e)n.getBoundingClientRect().top<=200&&(t=n.id);n(t)},a=()=>{r||=window.requestAnimationFrame(i)};window.addEventListener(`scroll`,a,{passive:!0}),window.addEventListener(`resize`,a),i()}</script></div></div></main><footer class="site-footer"><div class="frame site-footer__inner"><div><p class="site-footer__mark">鲸鱼气球 · Whale Balloon</p><p class="site-footer__tagline">Cast a cold eye, on life, on death. Horseman, pass by.</p></div><nav class="site-footer__links" aria-label="页脚导航"><a href="/blog/">Blog</a><a href="/docs/">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><a href="https://lament-z.com" rel="me">Studio</a><a href="mailto:lament.wy@gmail.com">Email</a></nav><p class="site-footer__legal">© 2023–2026 lament<br>MIT · Built with Astro</p></div></footer><script type="module">var e=document.documentElement,t=document.querySelector(`[data-theme-toggle]`),n=()=>{if(!t)return;let n=e.dataset.theme===`dark`;t.setAttribute(`aria-pressed`,String(n)),t.setAttribute(`aria-label`,n?`切换到浅色模式`:`切换到深色模式`)};t?.addEventListener(`click`,()=>{let t=e.dataset.theme===`dark`?`light`:`dark`;e.dataset.theme=t;try{localStorage.setItem(`theme`,t)}catch{}n()}),n(),document.querySelectorAll(`.prose pre`).forEach(e=>{let t=document.createElement(`button`);t.type=`button`,t.className=`copy-code`,t.textContent=`copy`,t.addEventListener(`click`,async()=>{let n=e.querySelector(`code`)?.innerText??``;try{await navigator.clipboard.writeText(n),t.textContent=`copied`,window.setTimeout(()=>{t.textContent=`copy`},1600)}catch{t.textContent=`failed`}}),e.appendChild(t)});</script></body></html>

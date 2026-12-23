@@ -1,0 +1,202 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>RocketMQ 源码分析-Broker · 鲸鱼气球</title><meta name="description" content="Cast a cold eye, on life, on death. Horseman, pass by. —— 鲸鱼气球的随笔与技术归档。"><link rel="canonical" href="https://blog.lament-z.com/docs/message-queue/rocketmq/broker/"><link rel="icon" href="/favicon.ico" sizes="any"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="sitemap" href="/sitemap-index.xml"><meta name="theme-color" content="#f4f6f6" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0a141a" media="(prefers-color-scheme: dark)"><meta property="og:site_name" content="鲸鱼气球"><meta property="og:type" content="article"><meta property="og:title" content="RocketMQ 源码分析-Broker · 鲸鱼气球"><meta property="og:description" content="Cast a cold eye, on life, on death. Horseman, pass by. —— 鲸鱼气球的随笔与技术归档。"><meta property="og:url" content="https://blog.lament-z.com/docs/message-queue/rocketmq/broker/"><meta property="og:image" content="https://blog.lament-z.com/whale-balloon.jpg"><meta name="twitter:card" content="summary_large_image"><script>
+      (() => {
+        try {
+          const saved = localStorage.getItem("theme");
+          const preferred = window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light";
+          document.documentElement.dataset.theme = saved || preferred;
+        } catch {
+          document.documentElement.dataset.theme = "light";
+        }
+      })();
+    </script><script async src="https://www.googletagmanager.com/gtag/js?id=G-B47LPLXBQP"></script><script>(function(){const id = "G-B47LPLXBQP";
+
+            window.dataLayer = window.dataLayer || [];
+            function gtag() {
+              window.dataLayer.push(arguments);
+            }
+            gtag("js", new Date());
+            gtag("config", id);
+          })();</script><link rel="stylesheet" href="/_astro/Base.F3P7aTkZ.css"></head><body><a class="skip-link" href="#main">跳到正文</a><header class="site-header"><div class="frame site-header__inner"><a class="brand" href="/" aria-label="鲸鱼气球 首页"><span class="brand__mark">鲸鱼气球</span><span class="brand__latin">Whale Balloon</span></a><nav class="site-nav" aria-label="主导航"><a href="/blog/">Blog</a><a href="/docs/" aria-current="true">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="切换深色模式"><svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"></path></svg><svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg></button></nav></div></header><main id="main" class="main"><div class="frame"><div class="article-shell article-shell--with-nav"><nav class="article-nav" aria-label="本节目录"><p class="article-nav__label">本节目录</p><ul><li><a href="/docs/message-queue/rocketmq/intro/">RocketMQ 源码分析-概述</a></li><li><a href="/docs/message-queue/rocketmq/send-msg/">RocketMQ 源码分析-发送消息</a></li><li><a href="/docs/message-queue/rocketmq/namesrv/">RocketMQ 源码分析-NameSrv</a></li><li><a href="/docs/message-queue/rocketmq/broker/" aria-current="page">RocketMQ 源码分析-Broker</a></li><li><a href="/docs/message-queue/rocketmq/store/">RocketMQ 源码分析-消息存储和持久化</a></li><li><a href="/docs/message-queue/rocketmq/consume-msg/">RocketMQ 源码分析-消费消息</a></li><li><a href="/docs/message-queue/rocketmq/ha/">RocketMQ 源码分析-高可用 HA</a></li></ul></nav><article class="article-main"><header class="article-head"><nav class="breadcrumb" aria-label="面包屑"><a href="/">首页</a><span aria-hidden="true">/</span><a href="/docs/">归档</a><span aria-hidden="true">/</span><a href="/docs/message-queue/">消息队列</a><span aria-hidden="true">/</span><a href="/docs/message-queue/rocketmq/">RocketMQ</a><span aria-hidden="true">/</span><span aria-current="page">RocketMQ 源码分析-Broker</span></nav><h1>RocketMQ 源码分析-Broker</h1><p class="article-meta"><span>归档 · RocketMQ</span><span class="dot">lament-z</span><span class="dot">9 分钟</span></p></header><div class="article-body prose"><p>Broker 作为消息队列的核心，它的职责很多，并且与消息生产者、消息消费者、Namesrv、持久化、ACL等均有关系。本篇只简单介绍什么是 Broker，让读者对 Broker 有个大概认识即可，</p>
+<h2 id="broker-概述">Broker 概述</h2>
+<p>Broker 是 RocketMQ 的核心，它负责消息的传递、消息路由信息的生成、持久化、ACL等等。</p>
+<h2 id="broker-的-pomxml">Broker 的 pom.xml</h2>
+<p>可以看到作为消息队列的核心模块，Broker 在依赖中引入了相当多的模块，这里只需要知道每个模块大致功能的即可，记不住就分别写上注释。</p>
+<aside class="admonition admonition-note">
+<p class="admonition-title">笔记</p>
+<p>懒得一个个点开看，可以直接打印依赖树去看。</p>
+</aside>
+<p>通过阅读 <code>pom.xml</code> 我们可以知道 Broker 也是基于 Netty 的（rocketmq-remoting），可以
+知道它包含持久化功能 <code>rocketmq-store</code>，它还包含 ACL 功能 <code>rocketmq-acl</code> 等等，这就
+不详细罗列了。</p>
+<h2 id="启动类">启动类</h2>
+<p>Java 项目找启动类最偷懒的办法就是搜索 <code>main</code> 方法，不过这里我们看文件名就能轻松定位到
+<code>BrokerStartup</code>。</p>
+<h3 id="启动流程">启动流程</h3>
+<p><code>BrokerStartup::main</code> —> <code>BrokerStartup::createBrokerController</code> —> <code>BrokerStartup::start</code> —> <code>controller::start</code></p>
+<p>也就是进入 <code>main</code> 方法，然后创建 BrokerController （本质是个 netty server），同时按需初始化一堆东西，最后执行 <code>controller.start()</code>。</p>
+<p>接下来看 Broker 启动时具体做了什么：</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// BrokerController::start</span></span>
+<span class="line"><span style="color:#F97583">public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> start</span><span style="color:#E1E4E8">() throws Exception {</span></span>
+<span class="line"><span style="color:#6A737D">      // 启动持久化</span></span>
+<span class="line"><span style="color:#6A737D">      // 这部分在持久化篇展开</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.messageStore </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#79B8FF">          this</span><span style="color:#E1E4E8">.messageStore.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // 启动 netty server</span></span>
+<span class="line"><span style="color:#6A737D">      // 持久化涉及到从文件系统恢复消息和消息写入文件系统等，所以要先启动持久化，后启动 netty server</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.remotingServer </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#79B8FF">          this</span><span style="color:#E1E4E8">.remotingServer.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // 启动 netty server</span></span>
+<span class="line"><span style="color:#6A737D">      // 与 remotingServer 二选一</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.fastRemotingServer </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#79B8FF">          this</span><span style="color:#E1E4E8">.fastRemotingServer.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // 启动一个守护线程 监控文件列表</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.fileWatchService </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#79B8FF">          this</span><span style="color:#E1E4E8">.fileWatchService.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // 启动一个 netty client，用于向外部发送请求</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.brokerOuterAPI </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#79B8FF">          this</span><span style="color:#E1E4E8">.brokerOuterAPI.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // 启动一个守护线程</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.pullRequestHoldService </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#79B8FF">          this</span><span style="color:#E1E4E8">.pullRequestHoldService.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // 启动一个单线程定时任务</span></span>
+<span class="line"><span style="color:#6A737D">      // 同时 clientHousekeepingService 是一个跟 brokerController 绑定的 ChannelEventListener</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.clientHousekeepingService </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#79B8FF">          this</span><span style="color:#E1E4E8">.clientHousekeepingService.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // 同样是启动一个单线程定时任务</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.filterServerManager </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#79B8FF">          this</span><span style="color:#E1E4E8">.filterServerManager.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // 非 DLedger CommitLog</span></span>
+<span class="line"><span style="color:#6A737D">      // 也就是高可用模式</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (</span><span style="color:#F97583">!</span><span style="color:#E1E4E8">messageStoreConfig.</span><span style="color:#B392F0">isEnableDLegerCommitLog</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#B392F0">          startProcessorByHa</span><span style="color:#E1E4E8">(messageStoreConfig.</span><span style="color:#B392F0">getBrokerRole</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#6A737D">          // 元数据同步</span></span>
+<span class="line"><span style="color:#B392F0">          handleSlaveSynchronize</span><span style="color:#E1E4E8">(messageStoreConfig.</span><span style="color:#B392F0">getBrokerRole</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#79B8FF">          this</span><span style="color:#E1E4E8">.</span><span style="color:#B392F0">registerBrokerAll</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">true</span><span style="color:#E1E4E8">, </span><span style="color:#79B8FF">false</span><span style="color:#E1E4E8">, </span><span style="color:#79B8FF">true</span><span style="color:#E1E4E8">);</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // 单线程定时任务，Broker 的信息注册到 NameSrv</span></span>
+<span class="line"><span style="color:#6A737D">      // 就是用前面的 brokerOuterAPI (netty client) 给 NameSrv list 发注册请求，默认10秒一次。</span></span>
+<span class="line"><span style="color:#79B8FF">      this</span><span style="color:#E1E4E8">.scheduledExecutorService.</span><span style="color:#B392F0">scheduleAtFixedRate</span><span style="color:#E1E4E8">(</span><span style="color:#F97583">new</span><span style="color:#B392F0"> Runnable</span><span style="color:#E1E4E8">() {</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">          @</span><span style="color:#F97583">Override</span></span>
+<span class="line"><span style="color:#F97583">          public</span><span style="color:#F97583"> void</span><span style="color:#B392F0"> run</span><span style="color:#E1E4E8">() {</span></span>
+<span class="line"><span style="color:#F97583">              try</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#E1E4E8">                  BrokerController.this.</span><span style="color:#B392F0">registerBrokerAll</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">true</span><span style="color:#E1E4E8">, </span><span style="color:#79B8FF">false</span><span style="color:#E1E4E8">, brokerConfig.</span><span style="color:#B392F0">isForceRegister</span><span style="color:#E1E4E8">());</span></span>
+<span class="line"><span style="color:#E1E4E8">              } </span><span style="color:#F97583">catch</span><span style="color:#E1E4E8"> (Throwable </span><span style="color:#FFAB70">e</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#E1E4E8">                  log.</span><span style="color:#B392F0">error</span><span style="color:#E1E4E8">(</span><span style="color:#9ECBFF">"registerBrokerAll Exception"</span><span style="color:#E1E4E8">, e);</span></span>
+<span class="line"><span style="color:#E1E4E8">              }</span></span>
+<span class="line"><span style="color:#E1E4E8">          }</span></span>
+<span class="line"><span style="color:#E1E4E8">      }, </span><span style="color:#79B8FF">1000</span><span style="color:#F97583"> *</span><span style="color:#79B8FF"> 10</span><span style="color:#E1E4E8">, Math.</span><span style="color:#B392F0">max</span><span style="color:#E1E4E8">(</span><span style="color:#79B8FF">10000</span><span style="color:#E1E4E8">, Math.</span><span style="color:#B392F0">min</span><span style="color:#E1E4E8">(brokerConfig.</span><span style="color:#B392F0">getRegisterNameServerPeriod</span><span style="color:#E1E4E8">(), </span><span style="color:#79B8FF">60000</span><span style="color:#E1E4E8">)), TimeUnit.MILLISECONDS);</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // ignore</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.brokerStatsManager </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#79B8FF">          this</span><span style="color:#E1E4E8">.brokerStatsManager.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D">      // 单线程定时任务</span></span>
+<span class="line"><span style="color:#6A737D">      // 快速失败模式下，用于清理无效请求</span></span>
+<span class="line"><span style="color:#F97583">      if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.brokerFastFailure </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#E1E4E8">) {</span></span>
+<span class="line"><span style="color:#79B8FF">          this</span><span style="color:#E1E4E8">.brokerFastFailure.</span><span style="color:#B392F0">start</span><span style="color:#E1E4E8">();</span></span>
+<span class="line"><span style="color:#E1E4E8">      }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">  }  </span></span></code></pre>
+<p>所以实际上 Broker 的启动就是读取配置，组装好各个组件，然后启动 Netty Server 提供服务。
+同时启动一系列定时任务，其他组件，还有一个 netty client 用来与其他服务通信。</p>
+<h3 id="注册到-namesrv-list">注册到 NameSrv List</h3>
+<p>这里顺便看一下 broker 向 NameSrv 注册路由信息。</p>
+<ul>
+<li>
+<p><code>BrokerController::doRegisterBrokerAll</code></p>
+<p>源码略过，可以看到注册流程是：首先组装 <code>topicConfigWrapper</code> 和 Broker 的基本信息(BrokerInfo)，然后使用 <code>brokerOuterAPI::registerBrokerAll</code> 向 namesrv 发注册请求。</p>
+<p>由于 NameSrv 可以是集群，<code>brokerOuterAPI</code> 使用了线程池配合 <code>CountDownLatch</code> 进行批量注册，返回所有注册结果<code>registerBrokerResultList</code>。 <code>BrokerInfo</code> 装入 requestHeader，Topic 信息装入 requestBody，请求类型为 <code>RequestCode.REGISTER_BROKER</code>，通过同步调用<code>invokeSync</code>的方式发起请求，拿到返回结果后解码并本地缓存。</p>
+<p>如果开启了 Broker 的高可用模式，则取出返回结果列表中第一条数据进行高可用模式的后续处理。这里逻辑实际上是反过来的，无论是否开启高可用模式，只要返回列表不为空就取出第一条结果，然后判断是否为高可用模式。</p>
+<p>首先会判断是否为高可用模式，并且要获取到<code>HaServerAddr</code>，满足条件则把 <code>HaServerAddr</code> 更新为 master。之后则是通用处理，其他 slave Broker 把 <code>HaServerAddr</code> 设置为自己的 master broker 的地址。</p>
+<p>最后则是进行“是否为顺序消息模式”的检查和更新。</p>
+<p>至此 NameSrv 中关于 Broker 如何注册的坑就填完了。同时也明确了， Broker 在启动时会把自己的 brokerInfo 和 Topic 信息同时注册到所有 NameSrv 上，并且默认每 10 秒会重新注册一次。由于高可用的相关逻辑也跟注册耦合在一起，因此 master broker 的设置和更新也是随注册触发。</p>
+</li>
+</ul>
+<h3 id="核心功能接收消息">核心功能：接收消息</h3>
+<p>前面<a href="https://lament-z.com/docs/message-queue/rocketmq/send-msg.html">发送消息篇</a> 里面我们了解了消息是如何发给 Broker 的，这里我们就来看看 Broker 是如何处理消息的。</p>
+<aside class="admonition admonition-note">
+<p class="admonition-title">笔记</p>
+<p>涉及持久化的部分略过。</p>
+</aside>
+<ul>
+<li>
+<p>定位代码</p>
+<p>对于 Broker 而言，接收客户端发来的消息，自然属于数据输入，再结合大家都基于 netty 进行通信，
+那么回顾发送消息的底层代码，我们可以轻松发现这里的数据输入基本就是三种 <code>RequestCode</code>，
+<code>SEND_MESSAGE</code>，<code>SEND_REPLY_MESSAGE_V2 | SEND_REPLY_MESSAGE</code> （视为一种），
+<code>SEND_BATCH_MESSAGE</code>。 也就是单向发送， 需要返回值的发送（包括同步、异步），批量发送。</p>
+<p>broker 接收到 request 后，首先他要对 <code>request</code> 进行解码并提取出 <code>RequestCode</code>，这样才能分辨是什么请求。因此我们去找 Broker 解码的部分。对于 netty 应用而言，解码器在 netty 语境就是一种 Handler，之前 NameSrv 中有提到，RocketMQ 习惯把 handler 都放在 processor 包里，所以可以去 processor 包里找。当然不是所有的 handler 都值得单独创建一个类，你也可以直接利用 IDE
+的搜索功能直接在 <code>rocketmq/broker</code> 中搜索对应关键字，比如 <code>SEND_MESSAGE</code> ，简单粗暴。
+再比如，RocketMQ 的命名方式， BrokerController，在传统 web 项目里，Controller 里会定义
+一堆 <code>RequestMapping</code>，实际上 netty 应用中也可以通过自定义 handler 来实现类似的功能，所以
+也可以在 Contoller 里找。</p>
+<p>到这一步就随你喜好了，办法很多，以上几个例子只是抛砖引玉。</p>
+</li>
+</ul>
+<h4 id="sendmessageprocessor">SendMessageProcessor</h4>
+<p>启动流程如果有认真看源码的话，在 <code>createBrokerController</code> 那一步中包含 <code>controller.initialize();</code> 这么一个初始化方法，这个初始化方法中有一个步骤就是注册 processor， <code> this.registerProcessor();</code>。</p>
+<p>而这个 <code>registerProcessor()</code> 实际上就是把 <code>RequestCode</code> 和 handler/processor
+以及 Executor（线程池）建立对应关系，有点儿类似 web 中的 <code>RequestMapping</code>。</p>
+<p>这里的 handler/processor 使用的是 <code>processor</code> 包下的 <code>SendMessageProcessor</code>。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#E1E4E8">sendProcessor.</span><span style="color:#B392F0">registerSendMessageHook</span><span style="color:#E1E4E8">(sendMessageHookList);</span></span>
+<span class="line"><span style="color:#E1E4E8">sendProcessor.</span><span style="color:#B392F0">registerConsumeMessageHook</span><span style="color:#E1E4E8">(consumeMessageHookList);</span></span></code></pre>
+<p>从这一段可以看出，无论 Broker 接收到的是生产者的请求还是消费者的请求，都是 <code>SendMessageProcessor</code>
+来处理。</p>
+<p>然后来看 <code>SendMessageProcessor::processRequest</code> 方法，它并没有对 <code>request</code> 进行分析，
+而是直接传入 <code>asyncProcessRequest()</code>。</p>
+<p><code>asyncProcessRequest()</code>方法中，只对 <code>RequestCode.CONSUMER_SEND_MSG_BACK</code> 一种请求做了区分，
+其他的请求直接进入 default 分支，default 分支中也只区分了是否为批量发送，初步印证了之前”发送消息”
+中的三种发送消息的方式对于 Broker 来说其实没啥区别。</p>
+<p>这里我们看非批量发送的处理逻辑 <code>asyncSendMessage()</code>，批量消息就是数据解码的时候批量解码然后遍历处理。</p>
+<p><code>asyncSendMessage()</code> 方法比较长，里面混杂了一部分内部消息对象的组装、一部分 request 的解码、
+还有 response 的组装等等。</p>
+<p>主要看方法最后那段即可:</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="java"><code><span class="line"><span style="color:#6A737D">// asyncSendMessage()</span></span>
+<span class="line"><span style="color:#6A737D">// transFlag 是事务消息的标记 （带这个属性就是事务消息 PROPERTY_TRANSACTION_PREPARED）</span></span>
+<span class="line"><span style="color:#F97583">if</span><span style="color:#E1E4E8"> (transFlag </span><span style="color:#F97583">!=</span><span style="color:#79B8FF"> null</span><span style="color:#F97583"> &#x26;&#x26;</span><span style="color:#E1E4E8"> Boolean.</span><span style="color:#B392F0">parseBoolean</span><span style="color:#E1E4E8">(transFlag)) {</span></span>
+<span class="line"><span style="color:#6A737D">    //broker 未开启事务处理，直接拒绝</span></span>
+<span class="line"><span style="color:#F97583">    if</span><span style="color:#E1E4E8"> (</span><span style="color:#79B8FF">this</span><span style="color:#E1E4E8">.brokerController.</span><span style="color:#B392F0">getBrokerConfig</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">isRejectTransactionMessage</span><span style="color:#E1E4E8">()) {</span></span>
+<span class="line"><span style="color:#E1E4E8">        response.</span><span style="color:#B392F0">setCode</span><span style="color:#E1E4E8">(ResponseCode.NO_PERMISSION);</span></span>
+<span class="line"><span style="color:#E1E4E8">        response.</span><span style="color:#B392F0">setRemark</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#9ECBFF">                "the broker["</span><span style="color:#F97583"> +</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.brokerController.</span><span style="color:#B392F0">getBrokerConfig</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">getBrokerIP1</span><span style="color:#E1E4E8">()</span></span>
+<span class="line"><span style="color:#F97583">                      +</span><span style="color:#9ECBFF"> "] sending transaction message is forbidden"</span><span style="color:#E1E4E8">);      </span></span>
+<span class="line"><span style="color:#F97583">        return</span><span style="color:#E1E4E8"> CompletableFuture.</span><span style="color:#B392F0">completedFuture</span><span style="color:#E1E4E8">(response);</span></span>
+<span class="line"><span style="color:#E1E4E8">    }</span></span>
+<span class="line"><span style="color:#6A737D">     // 事务消息的处理</span></span>
+<span class="line"><span style="color:#E1E4E8">    putMessageResult </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.brokerController.</span><span style="color:#B392F0">getTransactionalMessageService</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">asyncPrepareMessage</span><span style="color:#E1E4E8">(msgInner);</span></span>
+<span class="line"><span style="color:#E1E4E8">} </span><span style="color:#F97583">else</span><span style="color:#E1E4E8"> {</span></span>
+<span class="line"><span style="color:#6A737D">    // 普通消息的处理</span></span>
+<span class="line"><span style="color:#E1E4E8">    putMessageResult </span><span style="color:#F97583">=</span><span style="color:#79B8FF"> this</span><span style="color:#E1E4E8">.brokerController.</span><span style="color:#B392F0">getMessageStore</span><span style="color:#E1E4E8">().</span><span style="color:#B392F0">asyncPutMessage</span><span style="color:#E1E4E8">(msgInner);</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span>
+<span class="line"><span style="color:#6A737D">  // 最终返回</span></span>
+<span class="line"><span style="color:#F97583"> return</span><span style="color:#B392F0"> handlePutMessageResultFuture</span><span style="color:#E1E4E8">(putMessageResult, response, request, msgInner, responseHeader, mqtraceContext, ctx, queueIdInt);</span></span></code></pre>
+<p>可以看到 Broker 会调用 <code>messageStore::asyncPutMessage()</code> 对消息进行持久化，也就是常说的刷盘。
+在<code>asyncPutMessage()</code> 中，实际上真正去存放消息的是 <code>commitLog.asyncPutMessage(msg);</code>，
+而 <code>commitLog.asyncPutMessage(msg);</code> 的主要工作首先是将收到的消息写入 <code>mappedFile</code>，
+也就是 <code>mappedFile.appendMessage(msg, ...);</code>，之后刷盘 <code>submitFlushRequest(...);</code> 并返回。</p>
+<p>commitLog 这里的源码如果看着迷茫可以先跳过，等讲完持久化章节就很容易理解了，这里面涉及到了
+mmap 和 RocketMQ 的文件系统设计，只看代码会很蒙，尤其是这项目木有注释。</p>
+<p>我们接着往下看最后的返回，<code> handlePutMessageResultFuture(...)</code>，方法就是给客户端返回响应的方法，主要工作就是等前面的异步调用都完成之后对 response 进行最后的封装，最终 <code> writeAndFlush</code>。</p>
+<h2 id="总结">总结</h2>
+<p>可以看到，Broker 本质就是一个 Netty Server，一个处理各种请求、返回响应的服务端。它提供/支持的其他功能，比如持久化、高可用等等，都是单独的模块，后面单独去讲。</p></div><footer class="article-foot"><nav class="pager" aria-label="上一篇 / 下一篇"><a href="/docs/message-queue/rocketmq/namesrv/"><span class="pager__label">上一篇</span><span class="pager__title">RocketMQ 源码分析-NameSrv</span></a><a href="/docs/message-queue/rocketmq/store/"><span class="pager__label">下一篇</span><span class="pager__title">RocketMQ 源码分析-消息存储和持久化</span></a></nav><p class="copyright">本文版权归 lament-z 所有，转载请注明出处。 · https://blog.lament-z.com</p></footer></article><nav class="toc" data-toc aria-label="文章目录"><p class="toc__label">目录</p><ol><li class="depth-2"><a href="#broker-概述" data-toc-link="broker-概述">Broker 概述</a></li><li class="depth-2"><a href="#broker-的-pomxml" data-toc-link="broker-的-pomxml">Broker 的 pom.xml</a></li><li class="depth-2"><a href="#启动类" data-toc-link="启动类">启动类</a></li><li class="depth-3"><a href="#启动流程" data-toc-link="启动流程">启动流程</a></li><li class="depth-3"><a href="#注册到-namesrv-list" data-toc-link="注册到-namesrv-list">注册到 NameSrv List</a></li><li class="depth-3"><a href="#核心功能接收消息" data-toc-link="核心功能接收消息">核心功能：接收消息</a></li><li class="depth-2"><a href="#总结" data-toc-link="总结">总结</a></li></ol></nav><script type="module">var e=document.querySelector(`[data-toc]`),t=Array.from(document.querySelectorAll(`[data-toc-link]`));if(e&&t.length>0){let e=t.map(e=>document.getElementById(e.dataset.tocLink??``)).filter(e=>!!e),n=e=>{for(let n of t)n.classList.toggle(`is-active`,n.dataset.tocLink===e)},r=0,i=()=>{r=0;let t=e[0]?.id??``;for(let n of e)n.getBoundingClientRect().top<=200&&(t=n.id);n(t)},a=()=>{r||=window.requestAnimationFrame(i)};window.addEventListener(`scroll`,a,{passive:!0}),window.addEventListener(`resize`,a),i()}</script></div></div></main><footer class="site-footer"><div class="frame site-footer__inner"><div><p class="site-footer__mark">鲸鱼气球 · Whale Balloon</p><p class="site-footer__tagline">Cast a cold eye, on life, on death. Horseman, pass by.</p></div><nav class="site-footer__links" aria-label="页脚导航"><a href="/blog/">Blog</a><a href="/docs/">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><a href="https://lament-z.com" rel="me">Studio</a><a href="mailto:lament.wy@gmail.com">Email</a></nav><p class="site-footer__legal">© 2023–2026 lament<br>MIT · Built with Astro</p></div></footer><script type="module">var e=document.documentElement,t=document.querySelector(`[data-theme-toggle]`),n=()=>{if(!t)return;let n=e.dataset.theme===`dark`;t.setAttribute(`aria-pressed`,String(n)),t.setAttribute(`aria-label`,n?`切换到浅色模式`:`切换到深色模式`)};t?.addEventListener(`click`,()=>{let t=e.dataset.theme===`dark`?`light`:`dark`;e.dataset.theme=t;try{localStorage.setItem(`theme`,t)}catch{}n()}),n(),document.querySelectorAll(`.prose pre`).forEach(e=>{let t=document.createElement(`button`);t.type=`button`,t.className=`copy-code`,t.textContent=`copy`,t.addEventListener(`click`,async()=>{let n=e.querySelector(`code`)?.innerText??``;try{await navigator.clipboard.writeText(n),t.textContent=`copied`,window.setTimeout(()=>{t.textContent=`copy`},1600)}catch{t.textContent=`failed`}}),e.appendChild(t)});</script></body></html>

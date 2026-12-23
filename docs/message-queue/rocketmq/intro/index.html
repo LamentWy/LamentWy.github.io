@@ -1,0 +1,56 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>RocketMQ 源码分析-概述 · 鲸鱼气球</title><meta name="description" content="Cast a cold eye, on life, on death. Horseman, pass by. —— 鲸鱼气球的随笔与技术归档。"><link rel="canonical" href="https://blog.lament-z.com/docs/message-queue/rocketmq/intro/"><link rel="icon" href="/favicon.ico" sizes="any"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="sitemap" href="/sitemap-index.xml"><meta name="theme-color" content="#f4f6f6" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0a141a" media="(prefers-color-scheme: dark)"><meta property="og:site_name" content="鲸鱼气球"><meta property="og:type" content="article"><meta property="og:title" content="RocketMQ 源码分析-概述 · 鲸鱼气球"><meta property="og:description" content="Cast a cold eye, on life, on death. Horseman, pass by. —— 鲸鱼气球的随笔与技术归档。"><meta property="og:url" content="https://blog.lament-z.com/docs/message-queue/rocketmq/intro/"><meta property="og:image" content="https://blog.lament-z.com/whale-balloon.jpg"><meta name="twitter:card" content="summary_large_image"><script>
+      (() => {
+        try {
+          const saved = localStorage.getItem("theme");
+          const preferred = window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light";
+          document.documentElement.dataset.theme = saved || preferred;
+        } catch {
+          document.documentElement.dataset.theme = "light";
+        }
+      })();
+    </script><script async src="https://www.googletagmanager.com/gtag/js?id=G-B47LPLXBQP"></script><script>(function(){const id = "G-B47LPLXBQP";
+
+            window.dataLayer = window.dataLayer || [];
+            function gtag() {
+              window.dataLayer.push(arguments);
+            }
+            gtag("js", new Date());
+            gtag("config", id);
+          })();</script><link rel="stylesheet" href="/_astro/Base.F3P7aTkZ.css"></head><body><a class="skip-link" href="#main">跳到正文</a><header class="site-header"><div class="frame site-header__inner"><a class="brand" href="/" aria-label="鲸鱼气球 首页"><span class="brand__mark">鲸鱼气球</span><span class="brand__latin">Whale Balloon</span></a><nav class="site-nav" aria-label="主导航"><a href="/blog/">Blog</a><a href="/docs/" aria-current="true">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="切换深色模式"><svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"></path></svg><svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg></button></nav></div></header><main id="main" class="main"><div class="frame"><div class="article-shell article-shell--with-nav"><nav class="article-nav" aria-label="本节目录"><p class="article-nav__label">本节目录</p><ul><li><a href="/docs/message-queue/rocketmq/intro/" aria-current="page">RocketMQ 源码分析-概述</a></li><li><a href="/docs/message-queue/rocketmq/send-msg/">RocketMQ 源码分析-发送消息</a></li><li><a href="/docs/message-queue/rocketmq/namesrv/">RocketMQ 源码分析-NameSrv</a></li><li><a href="/docs/message-queue/rocketmq/broker/">RocketMQ 源码分析-Broker</a></li><li><a href="/docs/message-queue/rocketmq/store/">RocketMQ 源码分析-消息存储和持久化</a></li><li><a href="/docs/message-queue/rocketmq/consume-msg/">RocketMQ 源码分析-消费消息</a></li><li><a href="/docs/message-queue/rocketmq/ha/">RocketMQ 源码分析-高可用 HA</a></li></ul></nav><article class="article-main"><header class="article-head"><nav class="breadcrumb" aria-label="面包屑"><a href="/">首页</a><span aria-hidden="true">/</span><a href="/docs/">归档</a><span aria-hidden="true">/</span><a href="/docs/message-queue/">消息队列</a><span aria-hidden="true">/</span><a href="/docs/message-queue/rocketmq/">RocketMQ</a><span aria-hidden="true">/</span><span aria-current="page">RocketMQ 源码分析-概述</span></nav><h1>RocketMQ 源码分析-概述</h1><p class="article-meta"><span>归档 · RocketMQ</span><span class="dot">lament-z</span><span class="dot">4 分钟</span></p></header><div class="article-body prose"><h2 id="什么是-rocketmq">什么是 RocketMQ</h2>
+<p>RocketMQ 是一个基于主题的发布与订阅模式的消息队列中间价。其设计核心追求高性能、高吞吐量、高可用。
+MQ 的核心功能就是消息的接受、发送、存储消息。</p>
+<h2 id="基本架构">基本架构</h2>
+<p>其基本架构由客户端（包括消息的生产者和消费者），NameSrv，Broker 组成。</p>
+<p>NameSrv 像是“注册中心/服务发现”，但实际上只是简单的路由信息的管理模块，其高可用通过部署多个 NameSrv 来保证，各个 NameSrv 之间不进行通信，允许<strong>分钟级</strong>的数据不一致。</p>
+<p>Broker 则是定期上报各种路由信息给 NameSrv，并且复制接收、推送/拉取消息以及消息持久化。比如收到消息后先写入缓冲区，之后以同步/异步的方式刷盘写入 commit.log，并且异步转发给 ConsumeQueue 或者 index 文件方便以 topic 或者索引的方式检索消息等等。</p>
+<p>客户端从 NameSrv 上同步路由信息，并在本地进行缓存，然后根据路由信息找到对应的 Broker 进行消息的发布和订阅。</p>
+<h2 id="大致流程">大致流程</h2>
+<ol>
+<li>
+<p>Producer 向 Broker 发送消息：</p>
+<p>从使用者的角度去看，Producer 是向 Topic 发布消息；从数据流动角度看，是从 Producer 流动到 Broker。</p>
+<p>先根据 topic 检查本地路由表（Producer 每 30s 会从 NameServer 拉一次），本地没有就带着 topic 去 NameServer 查询，查到了就按具体情况选好 Broker 发送消息；如果没查到（假设没有开启<strong>自动创建主题机制</strong>）抛出路由信息错误。最后 Producer 是否接收返回信息以及用什么方式处理返回信息取决于采取的是哪种发送方式。</p>
+<p><strong>自动创建主题机制</strong>就是如果启用了该机制， Broker 会自动创建一个 TOPIC（名字挺奇怪的叫 “TBW102”，难道是淘宝网102？）以及对应的路由信息，所有错误/不存在的 topic 的路由信息都存在这里，TBW102 的路由信息也会自动上报到 NameServer。</p>
+<p>换句话说，当你写错 topic 的时候，Producer 执行 topic 路由的过程就变成了使用 “TBW102” 这个 topic 进行路由的过程。</p>
+</li>
+<li>
+<p>Broker 存储消息</p>
+<p>Broker 收到消息后，把消息写入 commit.log 文件，同时还有一个线程不断从 commit.log 中读取消息数据转发给消费队列。</p>
+</li>
+<li>
+<p>Consumer 消费消息</p>
+<p>Consumer 与 Broker 之间传递消息有两种方式:pull &#x26; push。其他的什么消费组，各种模式等等细节后续章节展开。</p>
+<p>RocketMQ 中，Consumer 消费消息是基于消费组 ConsumerGroup 开展的，一个消费组可以包含多个消费者，消费组可以订阅多个 Topic。</p>
+<p>消费组 ConsumerGroup 由 Consumer 组成，在不同的消费模式，消费组的行为并不一致。</p>
+<p>为了满足不同使用场景，RocketMQ 提供了两种消费模式：集群模式、广播模式。</p>
+<p>集群模式就是把消费组内的所有 Consumer 视为一个集群，同一个 Topic 下的同一条消息只能被其中一个 Consumer 消费，换句话说就是一条消息只能被集群（也就是 ConsumerGroup）消费一次。</p>
+<p>广播模式则是把消费组内的 Consumer 视为不同个体，一条消息可以被所有 Consumer 消费。</p>
+<p>Consumer 获取消息有两种模式: pull &#x26; push。</p>
+<p>拉模式： Consumer 主动向 Broker 发送拉取消息的请求。</p>
+<p>推模式： Broker 主动向 Consumer 推送消息，但实际上 Broker 不会向 Consumer 推送消息，推模式依然是 Consumer 自己去 pull，这里推拉两种模式主要是从使用角度，后续中展开细说。</p>
+</li>
+</ol>
+<h2 id="前置要求">前置要求</h2>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="plaintext"><code><span class="line"><span>阅读官方文档，完成 RocketMQ 的本地部署，并尝试发送和消费消息。下一节将从发送消息入手进行源码分析。</span></span></code></pre></div><footer class="article-foot"><nav class="pager" aria-label="上一篇 / 下一篇"><span></span><a href="/docs/message-queue/rocketmq/send-msg/"><span class="pager__label">下一篇</span><span class="pager__title">RocketMQ 源码分析-发送消息</span></a></nav><p class="copyright">本文版权归 lament-z 所有，转载请注明出处。 · https://blog.lament-z.com</p></footer></article><nav class="toc" data-toc aria-label="文章目录"><p class="toc__label">目录</p><ol><li class="depth-2"><a href="#什么是-rocketmq" data-toc-link="什么是-rocketmq">什么是 RocketMQ</a></li><li class="depth-2"><a href="#基本架构" data-toc-link="基本架构">基本架构</a></li><li class="depth-2"><a href="#大致流程" data-toc-link="大致流程">大致流程</a></li><li class="depth-2"><a href="#前置要求" data-toc-link="前置要求">前置要求</a></li></ol></nav><script type="module">var e=document.querySelector(`[data-toc]`),t=Array.from(document.querySelectorAll(`[data-toc-link]`));if(e&&t.length>0){let e=t.map(e=>document.getElementById(e.dataset.tocLink??``)).filter(e=>!!e),n=e=>{for(let n of t)n.classList.toggle(`is-active`,n.dataset.tocLink===e)},r=0,i=()=>{r=0;let t=e[0]?.id??``;for(let n of e)n.getBoundingClientRect().top<=200&&(t=n.id);n(t)},a=()=>{r||=window.requestAnimationFrame(i)};window.addEventListener(`scroll`,a,{passive:!0}),window.addEventListener(`resize`,a),i()}</script></div></div></main><footer class="site-footer"><div class="frame site-footer__inner"><div><p class="site-footer__mark">鲸鱼气球 · Whale Balloon</p><p class="site-footer__tagline">Cast a cold eye, on life, on death. Horseman, pass by.</p></div><nav class="site-footer__links" aria-label="页脚导航"><a href="/blog/">Blog</a><a href="/docs/">归档</a><a href="/search/">搜索</a><a href="https://toolbox.lament-z.com/">Toolbox</a><a href="https://lament-z.com" rel="me">Studio</a><a href="mailto:lament.wy@gmail.com">Email</a></nav><p class="site-footer__legal">© 2023–2026 lament<br>MIT · Built with Astro</p></div></footer><script type="module">var e=document.documentElement,t=document.querySelector(`[data-theme-toggle]`),n=()=>{if(!t)return;let n=e.dataset.theme===`dark`;t.setAttribute(`aria-pressed`,String(n)),t.setAttribute(`aria-label`,n?`切换到浅色模式`:`切换到深色模式`)};t?.addEventListener(`click`,()=>{let t=e.dataset.theme===`dark`?`light`:`dark`;e.dataset.theme=t;try{localStorage.setItem(`theme`,t)}catch{}n()}),n(),document.querySelectorAll(`.prose pre`).forEach(e=>{let t=document.createElement(`button`);t.type=`button`,t.className=`copy-code`,t.textContent=`copy`,t.addEventListener(`click`,async()=>{let n=e.querySelector(`code`)?.innerText??``;try{await navigator.clipboard.writeText(n),t.textContent=`copied`,window.setTimeout(()=>{t.textContent=`copy`},1600)}catch{t.textContent=`failed`}}),e.appendChild(t)});</script></body></html>
